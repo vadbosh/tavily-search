@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tests/test_update.sh — lib/upstream.py and update.sh.
+# tests/test_update.sh — lib/upstream.py, update.sh, release.sh and live_probe.py.
 #
 #   bash tests/test_update.sh       every case, then a summary
 #   bash tests/test_update.sh -q    failures and the summary only
@@ -9,8 +9,10 @@
 # network, no real npx, no Tavily credit. update.sh runs on a copy of this
 # checkout in a temporary git repository, never on the checkout itself; the copy
 # gets its own CHANGELOG.md, and its offline suites are replaced by stubs that
-# record they ran (the real ones take minutes). tests/live_probe.py is never run
-# here: the copy gets a stub in its place.
+# record they ran (the real ones take minutes). update.sh never runs the real
+# tests/live_probe.py here: its copy gets a stub in its place. live_probe.py is
+# run on its own against a stub `npx` on PATH (tests/fake_tavily.py, or a server
+# that hangs): never the real npx, never Tavily.
 set -uo pipefail
 
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
@@ -96,6 +98,25 @@ CHANGELOG_PLAIN='# Changelog
 
 - First release.
 '
+# The same section as the plain one, in the shapes `## Unreleased` can take.
+CHANGELOG_DIRECT='# Changelog
+
+## Unreleased
+- Something already here.
+
+## 0.1.0 — 2026-12-03
+
+- First release.
+'
+CHANGELOG_FIRST='## Unreleased
+
+- Something already here.
+
+## 0.1.0 — 2026-12-03
+
+- First release.
+'
+CHANGELOG_CRLF=$'# Changelog\r\n\r\n## Unreleased\r\n\r\n- Something already here.\r\n\r\n## 0.1.0 — 2026-12-03\r\n\r\n- First release.\r\n'
 CHANGELOG_UNRELEASED='# Changelog
 
 ## Unreleased
@@ -119,6 +140,7 @@ copy() {
     # Running it would recurse into this very suite.
     printf '#!/usr/bin/env bash\ntouch "%s/ran-test_update-%s"\nexit 1\n' "$TMP" "$1" > "$R/tests/test_update.sh"
     printf '#!/usr/bin/env python3\nimport sys\nopen("%s/live-%s", "a").write(" ".join(sys.argv[1:]) + "\\n")\nsys.exit(0)\n' "$TMP" "$1" > "$R/tests/live_probe.py"
+    [ -z "${NOGIT:-}" ] || return 0
     (cd "$R" && git init -q && git add -A && git -c user.email=t@t -c user.name=t commit -qm init)
 }
 pinned_in() { sed -n 's/^VERSION = "\(.*\)"$/\1/p' "$1/lib/wire.py"; }
@@ -189,6 +211,48 @@ copy dirty "$CHANGELOG_PLAIN"
 echo "x" >> "$R/README.md"
 upd dirty --no-live
 check "update: dirty working tree — refused, pin kept" test "$rc" -ne 0 -a "$(pinned_in "$R")" = "$PINNED"
+check "update: dirty working tree — says why" rg -q "uncommitted changes" "$TMP/out"
+check "update: dirty working tree — no suite ran" test ! -e "$TMP/ran-dirty"
+
+NOGIT=1 copy nogit "$CHANGELOG_PLAIN"
+upd nogit --no-live
+check "update: not a git work tree — refused, pin kept" test "$rc" -ne 0 -a "$(pinned_in "$R")" = "$PINNED"
+check "update: not a git work tree — says so" rg -q -F "not a git work tree" "$TMP/out"
+check "update: not a git work tree — no suite ran" test ! -e "$TMP/ran-nogit"
+
+# `## Unreleased` in the shapes a hand-kept changelog has: one section, never two.
+for variant in DIRECT FIRST CRLF; do
+    case "$variant" in
+        DIRECT) text="$CHANGELOG_DIRECT" ;;
+        FIRST)  text="$CHANGELOG_FIRST" ;;
+        CRLF)   text="$CHANGELOG_CRLF" ;;
+    esac
+    copy "var-$variant" "$text"
+    upd "var-$variant" --no-live
+    check "update: Unreleased $variant — exit 0, pin moved" test "$rc" -eq 0 -a "$(pinned_in "$R")" = "$NEXT"
+    check "update: Unreleased $variant — still one Unreleased heading" test "$(rg -c '^## Unreleased' "$R/CHANGELOG.md")" = 1
+    check "update: Unreleased $variant — the change sits in it" test -n "$(unreleased "$R" | rg -F -- "- Server: tavily-mcp $PINNED → $NEXT")"
+    check "update: Unreleased $variant — the old line is kept" test -n "$(unreleased "$R" | rg -F -- '- Something already here.')"
+done
+check "update: Unreleased CRLF — the file stays CRLF throughout" python3 -I -c '
+import sys
+data = open(sys.argv[1], "rb").read()
+sys.exit(0 if b"\n" not in data.replace(b"\r\n", b"") else 1)' "$TMP/repo-var-CRLF/CHANGELOG.md"
+
+# Interrupted while the suites run: the pin and the CHANGELOG line go back
+# together (both are written before the first suite). TERM, not INT: a shell
+# started in the background ignores INT, and the script traps both the same way.
+copy term "$CHANGELOG_PLAIN"
+# The stub notes whether both files had already moved when the signal came.
+# shellcheck disable=SC2016  # the $-expressions are for the stub, not for this shell
+printf '#!/usr/bin/env bash\nrg -q -F "Server: tavily-mcp" CHANGELOG.md && touch "%s/term-both-moved"\nkill -TERM "$PPID"\nsleep 1\nexit 0\n' "$TMP" > "$R/tests/test_install.sh"
+(cd "$R" && git -c user.email=t@t -c user.name=t commit -qam "suite signals update.sh")
+upd term --no-live
+check "update: interrupted — the CHANGELOG line and the pin had both moved" test -e "$TMP/term-both-moved"
+check "update: interrupted — exit non-zero" test "$rc" -ne 0
+check "update: interrupted — pin restored" test "$(pinned_in "$R")" = "$PINNED"
+check "update: interrupted — CHANGELOG line gone with it" test "$(cat "$R/CHANGELOG.md")" = "$(printf '%s' "$CHANGELOG_PLAIN")"
+check "update: interrupted — tree clean again" test -z "$(cd "$R" && git status --porcelain)"
 
 copy failing "$CHANGELOG_PLAIN"
 printf '#!/usr/bin/env bash\nexit 1\n' > "$R/tests/test_install.sh"
@@ -208,6 +272,51 @@ copy down "$CHANGELOG_PLAIN"
 upd down --no-live
 check "update: npm unreachable — exit non-zero, pin kept" test "$rc" -ne 0 -a "$(pinned_in "$R")" = "$PINNED"
 rm "$TMP/npm-down"
+
+# ---------------------------------------------------------------- release.sh
+copy rel "$CHANGELOG_PLAIN"
+mkdir -p "$TMP/home-empty"
+relcheck() { (cd "$R" && HOME="$TMP/home-empty" XDG_CONFIG_HOME="$TMP/home-empty/.config" ./release.sh check) > "$TMP/out" 2>&1; rc=$?; }
+relcheck
+check "release: nothing installed — said so" rg -q -F "nothing installed" "$TMP/out"
+check "release: nothing installed — not 'all identical'" test -z "$(rg -F 'all identical' "$TMP/out")"
+sed 's/^        print(PROXY)$/        return 7/' "$R/lib/wire.py" > "$R/lib/wire.py.new" && mv "$R/lib/wire.py.new" "$R/lib/wire.py"
+relcheck
+check "release: wire.py cannot name the proxy path — said" rg -q -F "python3 lib/wire.py proxy" "$TMP/out"
+check "release: wire.py cannot name the proxy path — the check fails" test "$rc" -eq 3
+
+# ---------------------------------------------------------------- live_probe.py
+# Stub `npx`es: one is the fake server; the other's server never answers and
+# never exits (a grandchild that keeps the stdout pipe open, as npm exec does).
+KEYF="$TMP/probe-key"
+printf 'tvly-not-a-real-key\n' > "$KEYF"
+mkdir -p "$TMP/npx-ok" "$TMP/npx-hang"
+printf '#!/bin/sh\nexec python3 "%s/tests/fake_tavily.py"\n' "$SRC" > "$TMP/npx-ok/npx"
+printf '#!/bin/sh\nsleep 40 &\nwait\n' > "$TMP/npx-hang/npx"
+chmod +x "$TMP/npx-ok/npx" "$TMP/npx-hang/npx"
+probe() { # probe STUBDIR CHECKOUT ARGS… — output in $TMP/out, status in rc, seconds in secs
+    local stub="$1" co="$2" t0=$SECONDS
+    shift 2
+    TAVILY_SEARCH_KEY_FILE="$KEYF" PATH="$stub:$PATH" timeout 25 python3 -I "$co/tests/live_probe.py" "$@" > "$TMP/out" 2>&1; rc=$?
+    secs=$((SECONDS - t0))
+}
+probe "$TMP/npx-ok" "$SRC" --check-schema --timeout 20 --query https://example.com/found
+check "probe: against the fake server — exit 0" test "$rc" -eq 0
+check "probe: ... and one url found" rg -q -F "1 url(s)" "$TMP/out"
+check "probe: the key is not printed" test -z "$(rg -F 'tvly-not-a-real-key' "$TMP/out")"
+
+# The proxy must offer max_results with its cap: a copy whose proxy forgets it.
+mkdir -p "$TMP/probe-nomax"
+cp -R "$SRC/lib" "$SRC/tests" "$TMP/probe-nomax/"
+sed 's/^            props\["max_results"\]\["maximum"\] = MAX_RESULTS$/            pass/' "$SRC/lib/proxy.py" > "$TMP/probe-nomax/lib/proxy.py"
+check "probe: the copy's proxy differs from the real one" test -n "$(cmp "$SRC/lib/proxy.py" "$TMP/probe-nomax/lib/proxy.py" 2>&1)"
+probe "$TMP/npx-ok" "$TMP/probe-nomax" --check-schema --timeout 20 --query https://example.com/found
+check "probe: proxy without the max_results cap — exit non-zero" test "$rc" -ne 0 -a "$rc" -ne 124
+check "probe: ... and it names max_results" rg -q "max_results" "$TMP/out"
+
+probe "$TMP/npx-hang" "$SRC" --check-schema --timeout 2
+check "probe: a server that never answers — exit non-zero, not killed from outside" test "$rc" -ne 0 -a "$rc" -ne 124
+check "probe: ... within its timeout, not the server's" test "$secs" -lt 15
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

@@ -24,16 +24,19 @@ version() {
 }
 
 installed() {
+    local proxy
     cat <<LIST
 rules/$RULE $HOME/.claude/rules/$RULE
 rules/$RULE $HOME/.codex/memories/$RULE
 rules/$RULE $HOME/.config/opencode/instructions/$RULE
-lib/proxy.py $(python3 lib/wire.py proxy)
 LIST
+    # An empty path would be skipped as "not installed", and nothing would say so.
+    proxy="$(python3 lib/wire.py proxy)" || return 1
+    echo "lib/proxy.py $proxy"
 }
 
 check() {
-    local v bad=0 n=0 stale=0 ide rc key
+    local v bad=0 n=0 stale=0 ide rc key list
     v="$(version)"
     if [ -z "$v" ]; then echo "  version:      none — no '## X.Y.Z — date' heading in CHANGELOG.md"; return 3; fi
     echo "  version:      $v (CHANGELOG.md), server $(python3 lib/wire.py package)"
@@ -51,12 +54,17 @@ check() {
         echo "  git tag:      v$v MISSING — ./release.sh tag"; bad=1
     fi
     [ -z "$(git status --porcelain)" ] || { echo "  working tree: uncommitted changes"; bad=1; }
+    list="$(installed)" || { echo "  installed:    cannot tell where the proxy is installed — python3 lib/wire.py proxy failed"; stale=1; }
     while read -r src dst; do
         [ -e "$dst" ] || continue
         n=$((n + 1))
         if ! cmp -s "$src" "$dst"; then echo "  installed:    $(tilde "$dst") differs from $src — ./install.sh"; stale=1; fi
-    done < <(installed)
-    [ "$stale" -eq 0 ] && echo "  installed:    $n cop(ies), all identical to this checkout"
+    done <<< "$list"
+    if [ "$n" -eq 0 ]; then
+        echo "  installed:    nothing installed — ./install.sh"
+    elif [ "$stale" -eq 0 ]; then
+        echo "  installed:    $n cop(ies), all identical to this checkout"
+    fi
     for ide in claude codex opencode; do
         python3 lib/wire.py "$ide" --check >/dev/null 2>&1; rc=$?
         case "$rc" in

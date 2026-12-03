@@ -41,7 +41,10 @@ fi
 echo "pinned $pinned, target $WANT"
 if [ "$WANT" = "$pinned" ]; then echo "already at $pinned — nothing to do"; exit 0; fi
 
-if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
+if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    echo "not a git work tree — update.sh cannot tell what it changed; use a clone" >&2; exit 1
+fi
+if [ -n "$(git status --porcelain)" ]; then
     echo "working tree has uncommitted changes — commit or stash them first" >&2; exit 1
 fi
 if ! python3 lib/upstream.py --exists "$WANT"; then
@@ -49,14 +52,25 @@ if ! python3 lib/upstream.py --exists "$WANT"; then
     exit 1
 fi
 
-# From here on, anything that does not end in `done=1` puts the pin back: a
-# failed suite, a failed probe, a missing CHANGELOG.md, an interrupt.
+# From here on, anything that does not end in `done=1` puts back both files, the
+# pin and CHANGELOG.md: a failed suite, a failed probe, a missing CHANGELOG.md, an
+# interrupt. Both are written before the first check, so there is no moment at
+# which one is changed and the other is not restorable.
 backup="$(mktemp)"
 cp lib/wire.py "$backup"
+logbackup=""
+if [ -e CHANGELOG.md ]; then
+    logbackup="$(mktemp)"
+    cp CHANGELOG.md "$logbackup"
+fi
 done=0
 finish() {
-    if [ "$done" -ne 1 ]; then cp "$backup" lib/wire.py; echo "pin restored to $pinned" >&2; fi
-    rm -f "$backup" lib/wire.py.tmp
+    if [ "$done" -ne 1 ]; then
+        cp "$backup" lib/wire.py
+        if [ -n "$logbackup" ]; then cp "$logbackup" CHANGELOG.md; fi
+        echo "pin and CHANGELOG.md restored ($pinned)" >&2
+    fi
+    rm -f "$backup" "$logbackup" lib/wire.py.tmp
 }
 trap finish EXIT
 trap 'exit 130' INT TERM
@@ -65,26 +79,44 @@ sed -i.tmp "s/^VERSION = \"$pinned\"$/VERSION = \"$WANT\"/" lib/wire.py
 if ! grep -q "^VERSION = \"$WANT\"$" lib/wire.py; then echo "could not set VERSION" >&2; exit 1; fi
 echo "pin $pinned → $WANT (lib/wire.py)"
 
+# The heading is found the way release.sh finds it (`^## Unreleased` at the start
+# of a line). The line goes in as the first item, after the blank line under the
+# heading when there is one; the file's own line endings are kept. No such
+# heading: a new section above the newest release, or at the end of the file.
+note="- Server: tavily-mcp $pinned → $WANT ([npm](https://www.npmjs.com/package/tavily-mcp/v/$WANT))."
+python3 - "$note" <<'PY'
+import re
+import sys
+note = sys.argv[1]
+with open("CHANGELOG.md", encoding="utf-8", newline="") as fh:
+    text = fh.read()
+eol = "\r\n" if "\r\n" in text else "\n"
+heading = re.search(r"^## Unreleased[^\r\n]*(\r?\n|\Z)", text, re.M)
+if heading:
+    at = heading.end()
+    if heading.group(1) == "":
+        text += eol
+        at = len(text)
+    blank = re.match(r"\r?\n", text[at:])
+    if blank:
+        at += blank.end()
+    text = text[:at] + note + eol + text[at:]
+else:
+    release = re.search(r"^## ", text, re.M)
+    section = "## Unreleased" + eol + eol + note + eol
+    if release:
+        text = text[:release.start()] + section + eol + text[release.start():]
+    else:
+        text = text + ("" if text.endswith("\n") or not text else eol) + eol + section
+with open("CHANGELOG.md", "w", encoding="utf-8", newline="") as fh:
+    fh.write(text)
+PY
+
 bash tests/test_proxy.sh -q
 bash tests/test_install.sh -q
 if [ "$LIVE" -eq 1 ]; then
     python3 tests/live_probe.py --check-schema --package "tavily-mcp@$WANT"
 fi
-
-note="- Server: tavily-mcp $pinned → $WANT ([npm](https://www.npmjs.com/package/tavily-mcp/v/$WANT))."
-python3 - "$note" <<'PY'
-import sys
-note = sys.argv[1]
-text = open("CHANGELOG.md", encoding="utf-8").read()
-if "\n## Unreleased\n\n" in text:
-    # First item of the existing section.
-    text = text.replace("\n## Unreleased\n\n", "\n## Unreleased\n\n" + note + "\n", 1)
-else:
-    # A new section above the newest release.
-    at = text.index("\n## ")
-    text = text[:at] + "\n## Unreleased\n\n" + note + "\n" + text[at:]
-open("CHANGELOG.md", "w", encoding="utf-8").write(text)
-PY
 done=1
 echo "CHANGELOG.md: $note"
 echo "next: review git diff, commit, release (/release), then ./install.sh"

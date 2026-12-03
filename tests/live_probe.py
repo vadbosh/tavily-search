@@ -25,6 +25,7 @@ import argparse
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -54,11 +55,22 @@ class Server:
     """One MCP server on stdio, spoken to line by line."""
 
     def __init__(self, argv, env, timeout):
+        # A process group of its own: `npx` starts the server as a child that
+        # holds the stdout pipe, so killing npx alone would leave this reader
+        # waiting for an EOF that never comes. The timer and close() end the group.
         self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.DEVNULL, env={**os.environ, **env}, text=True)
-        self.timer = threading.Timer(timeout, self.proc.kill)
+                                     stderr=subprocess.DEVNULL, env={**os.environ, **env}, text=True,
+                                     start_new_session=True)
+        self.timer = threading.Timer(timeout, self.kill_group)
+        self.timer.daemon = True
         self.timer.start()
         self.next_id = 0
+
+    def kill_group(self):
+        try:
+            os.killpg(self.proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
 
     def send(self, msg):
         self.proc.stdin.write(json.dumps(msg) + "\n")
@@ -99,7 +111,8 @@ class Server:
 
     def close(self):
         self.timer.cancel()
-        self.proc.kill()
+        self.kill_group()
+        self.proc.wait()
 
 
 def read_key():
@@ -167,6 +180,10 @@ def main():
         leaked = [n for n in proxy.DROPPED if n in offered]
         if leaked:
             print(f"the proxy still offers {', '.join(leaked)}")
+            return 1
+        cap = offered.get("max_results", {}).get("maximum")
+        if cap != proxy.MAX_RESULTS:
+            print(f"the proxy offers max_results with maximum {cap!r}, not {proxy.MAX_RESULTS}")
             return 1
         result = server.call("tools/call", {"name": proxy.TOOL, "arguments": {"query": a.query, "max_results": 3}})
         text = "".join(c.get("text", "") for c in result.get("content", []))
