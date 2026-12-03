@@ -86,7 +86,11 @@ STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".lo
 SHARE = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share"), "tavily-search")
 PROXY = os.path.join(SHARE, "proxy.py")
 DEFAULT_KEY_FILE = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "tavily-search", "key")
-KEY_FILE = os.environ.get("TAVILY_SEARCH_KEY_FILE") or DEFAULT_KEY_FILE
+KEY_FILE_VAR = "TAVILY_SEARCH_KEY_FILE"
+# Set when the installer runs: the proxy reads it at every start, and an assistant
+# does not inherit this shell, so each entry carries the path (see own_env).
+KEY_FILE_SET = os.path.abspath(os.environ[KEY_FILE_VAR]) if os.environ.get(KEY_FILE_VAR) else None
+KEY_FILE = KEY_FILE_SET or DEFAULT_KEY_FILE
 COMMAND = ["python3", PROXY, "npx", "-y", f"{PACKAGE}@{VERSION}"]
 BACKUPS = os.path.join(STATE, "backups")
 
@@ -108,6 +112,9 @@ OPENCODE_ENTRY = f"~/.config/opencode/instructions/{RULE}"
 # Variables of an entry's env that never stay: the key (the proxy reads it from
 # KEY_FILE) and the search defaults (the proxy forces them).
 DROPPED_ENV = ("TAVILY_API_KEY", "DEFAULT_PARAMETERS")
+# Ours as well, but rewritten rather than dropped: the path of the key file, set
+# when TAVILY_SEARCH_KEY_FILE is set at install, gone when it is not.
+MANAGED_ENV = DROPPED_ENV + (KEY_FILE_VAR,)
 
 
 # ---------------------------------------------------------------- helpers
@@ -211,16 +218,25 @@ def strip_env(env):
     return {k: v for k, v in (env or {}).items() if k not in DROPPED_ENV}
 
 
+def own_env(env):
+    """The env of an entry we write: the variables that never stay dropped, the
+    key file's path as the installer was run with it (a path, not a secret)."""
+    out = {k: v for k, v in (env or {}).items() if k not in MANAGED_ENV}
+    if KEY_FILE_SET:
+        out[KEY_FILE_VAR] = KEY_FILE_SET
+    return out
+
+
 # Keys of a remote server. An entry named tavily is ours, and this installer
 # installs a local one: left in, they would keep the assistant on the URL.
 REMOTE_KEYS = ("url", "headers")
 
 
-def claude_clean(old):
+def claude_clean(old, clean=strip_env):
     """The entry as it is, minus the variables that never stay. For a copy that
     is parked: its command is not ours to touch, its key is not ours to keep."""
     entry = dict(old)
-    env = strip_env(entry.get("env"))
+    env = clean(entry.get("env"))
     if env:
         entry["env"] = env
     else:
@@ -234,7 +250,7 @@ def claude_entry(old):
         entry.pop("type")
     entry["command"] = COMMAND[0]
     entry["args"] = COMMAND[1:]
-    return claude_clean(entry)
+    return claude_clean(entry, own_env)
 
 
 def opencode_entry(old):
@@ -245,7 +261,7 @@ def opencode_entry(old):
     # ordinary tools named tavily_tavily_search, which is what the rule tells the
     # model to call.
     entry["codemode"] = False
-    env = strip_env(entry.get("environment"))
+    env = own_env(entry.get("environment"))
     if env:
         entry["environment"] = env
     else:
@@ -469,9 +485,9 @@ def inline_env(value, path):
 def codex_section(old_lines, path):
     """Our section. Kept from the old one: every key of the main table except
     command, args, env and the approval mode; every variable of env — inline
-    table, dotted keys or sub-table — except the ones in DROPPED_ENV; every
-    other sub-table, verbatim. A multi-line array value of a dropped key is
-    dropped whole."""
+    table, dotted keys or sub-table — except the ones in MANAGED_ENV, and the
+    key file's path when TAVILY_SEARCH_KEY_FILE is set; every other sub-table,
+    verbatim. A multi-line array value of a dropped key is dropped whole."""
     extra, env_lines, subs = [], [], []
     where, skipping = "main", False
     for ln in old_lines[1:]:
@@ -490,25 +506,32 @@ def codex_section(old_lines, path):
             if key == "default_tools_approval_mode":
                 continue
             m = DOTTED_ENV_RE.match(ln)
-            if m and next(g for g in m.groups() if g is not None) in DROPPED_ENV:
+            if m:
+                # `env.NAME = value` moves into the env table, which may come
+                # back: a dotted key and a table of the same name do not mix.
+                name = next(g for g in m.groups() if g is not None)
+                if name not in MANAGED_ENV:
+                    env_lines.append(f"{toml_key(name)} = {ln.split('=', 1)[1].strip()}")
                 continue
             if key in ("command", "args", "env"):
                 value = ln.split("=", 1)[1].strip()
                 if key == "env":
                     for k, v in inline_env(value, path).items():
-                        if k not in DROPPED_ENV:
+                        if k not in MANAGED_ENV:
                             env_lines.append(f"{toml_key(k)} = {toml_value(v)}")
                 skipping = value.startswith("[") and "]" not in value
                 continue
             if s:
                 extra.append(ln)
         elif where == "env":
-            if key in DROPPED_ENV:
+            if key in MANAGED_ENV:
                 continue
             if s:
                 env_lines.append(ln)
         else:
             subs.append(ln)
+    if KEY_FILE_SET:
+        env_lines.append(f"{KEY_FILE_VAR} = {toml_str(KEY_FILE_SET)}")
     # Without it Codex asks before every search. The one tool the proxy leaves,
     # tavily_search, only reads.
     out = [f"[mcp_servers.{NAME}]",
@@ -654,6 +677,7 @@ def check_codex(text, path, remove, strip_only=False):
             any(k in servers[NAME].get("env", {}) for k in DROPPED_ENV)
             or (not strip_only and (
                 servers[NAME].get("args") != COMMAND[1:]
+                or servers[NAME].get("env", {}).get(KEY_FILE_VAR) != KEY_FILE_SET
                 or servers[NAME].get("default_tools_approval_mode") != "approve")))):
         raise Unreadable(f"{path}: the edit did not come out as intended — file left as it was")
 

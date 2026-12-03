@@ -14,8 +14,10 @@ block. The primary search is
 > The API key lives in one file, `~/.config/tavily-search/key`, mode 0600.
 > No assistant configuration holds it. The installer takes it from
 > `TAVILY_API_KEY` or from an existing `tavily` entry and removes it from
-> every entry. The backups it makes first still hold the old key; the
-> installer prints where they are.
+> every user-level entry, in the files listed under "What goes where".
+> Entries of a single project (`projects` in `~/.claude.json`, a project's
+> `.mcp.json`) are neither read nor changed. The backups it makes first still
+> hold the old key; the installer prints where they are.
 >
 > The server runs behind a proxy that changes messages on purpose. The model
 > sees one tool, `tavily_search`. A search returns at most 5 results, with
@@ -99,8 +101,12 @@ afterwards; the installer says so and does not edit the profile.
 
 To rotate the key, write the new one into the file. The file must not be a
 symbolic link; a key directory managed as a link is refused as well. Set
-`TAVILY_SEARCH_KEY_FILE` to use another path. `python3 lib/wire.py keyfile`
-prints the path in use.
+`TAVILY_SEARCH_KEY_FILE` when you run `install.sh` to use another path. The
+installer records the absolute path in every `tavily` entry, as
+`env.TAVILY_SEARCH_KEY_FILE` (a path, not a secret), so the server finds the
+file without the variable in the environment of the assistant. Run the
+installer again without the variable, and the entries go back to the default
+path. `python3 lib/wire.py keyfile` prints the path in use.
 
 ## What goes where
 
@@ -111,8 +117,9 @@ prints the path in use.
 | Opencode | `opencode.json`, key `mcp`, with `"codemode": false` | `~/.config/opencode/instructions/tavily-search.md`, listed in `instructions` |
 
 An entry runs `python3 ~/.local/share/tavily-search/proxy.py npx -y
-tavily-mcp@<version>` (the version is `VERSION` in `lib/wire.py`) and holds no key and no `DEFAULT_PARAMETERS`. The
-installer owns only the entry named `tavily`; it keeps other keys of that
+tavily-mcp@<version>` (the version is `VERSION` in `lib/wire.py`) and holds no key and no `DEFAULT_PARAMETERS`.
+The only variable it adds to `env` is `TAVILY_SEARCH_KEY_FILE`, and only when
+you set it at install. The installer owns only the entry named `tavily`; it keeps other keys of that
 entry and never touches other servers. An entry parked in
 `~/.claude/mcp-disabled.json` or `~/.codex/mcp-disabled.toml` is updated
 there and stays parked.

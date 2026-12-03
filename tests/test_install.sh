@@ -757,6 +757,85 @@ check "terminal: mode 0600" test "$(mode_of "$KF")" = 600
 check "terminal: no profile hint for a typed key" test -z "$(grep "profile" "$TMP/out")"
 check "terminal: the entries are wired" py "$C" "d['mcpServers']['tavily']['args'] == $ARGS"
 
+# ---------------------------------------------------------------- TAVILY_SEARCH_KEY_FILE
+# The proxy reads the variable at every start, and the assistants do not inherit
+# the shell the installer ran in: the entry has to carry the path.
+ALT="$H/alt/key"
+ALT2="$H/alt2/key"
+env_of() { # env_of FILE — the env of the tavily entry the proxy is started with
+    "$CHECK_PY" -c 'import json, sys; print(json.load(open(sys.argv[1]))["mcpServers"]["tavily"]["env"]["TAVILY_SEARCH_KEY_FILE"])' "$1"
+}
+fresh; noentries
+ENVKEY=env-key-456
+TAVILY_SEARCH_KEY_FILE="$ALT" inst; rc=$?
+check "TAVILY_SEARCH_KEY_FILE: install finishes" test "$rc" -eq 0
+check "TAVILY_SEARCH_KEY_FILE: the key is written there" test "$(cat "$ALT")" = env-key-456 -a "$(mode_of "$ALT")" = 600
+check "TAVILY_SEARCH_KEY_FILE: the default key file is not touched" test "$(cat "$KF")" = "$KEY"
+check "TAVILY_SEARCH_KEY_FILE: claude entry records the path" py "$C" "d['mcpServers']['tavily']['env'] == {'TAVILY_SEARCH_KEY_FILE': '$ALT'}"
+check "TAVILY_SEARCH_KEY_FILE: codex entry records the path" py "$T" "d['mcp_servers']['tavily']['env'] == {'TAVILY_SEARCH_KEY_FILE': '$ALT'}"
+check "TAVILY_SEARCH_KEY_FILE: opencode entry records the path" py "$O" "d['mcp']['tavily']['environment'] == {'TAVILY_SEARCH_KEY_FILE': '$ALT'}"
+# Started the way an assistant starts it: the entry's env and nothing else.
+kfv="$(env_of "$C")"
+env -i PATH="$PATH" HOME="$H" TAVILY_SEARCH_KEY_FILE="$kfv" FAKE_KEY_OUT="$TMP/ks" \
+    python3 "$PX" python3 "$SRC/tests/fake_tavily.py" < /dev/null > "$TMP/pout" 2>&1
+check "TAVILY_SEARCH_KEY_FILE: the proxy started with the entry's env reads that file" test "$(cat "$TMP/ks")" = env-key-456
+env -i PATH="$PATH" HOME="$H" FAKE_KEY_OUT="$TMP/ks" python3 "$PX" python3 "$SRC/tests/fake_tavily.py" < /dev/null > "$TMP/pout" 2>&1
+check "TAVILY_SEARCH_KEY_FILE: ... and without it the default file, a different key" test "$(cat "$TMP/ks")" = "$KEY"
+before="$(state)"
+TAVILY_SEARCH_KEY_FILE="$ALT" inst
+check "TAVILY_SEARCH_KEY_FILE: a second run changes nothing" test "$before" = "$(state)"
+check "TAVILY_SEARCH_KEY_FILE: ... and says so" grep -q "already current" "$TMP/out"
+wire_check() { # wire_check IDE [path] — wire.py IDE --check with TAVILY_SEARCH_KEY_FILE set to path, or unset
+    local rc=0
+    if [ -n "${2:-}" ]; then
+        env HOME="$H" XDG_STATE_HOME='' XDG_DATA_HOME='' XDG_CONFIG_HOME='' TAVILY_SEARCH_KEY_FILE="$2" python3 "$SRC/lib/wire.py" "$1" --check > "$TMP/out" 2>&1 || rc=$?
+    else
+        env HOME="$H" XDG_STATE_HOME='' XDG_DATA_HOME='' XDG_CONFIG_HOME='' python3 "$SRC/lib/wire.py" "$1" --check > "$TMP/out" 2>&1 || rc=$?
+    fi
+    return "$rc"
+}
+for ide in claude codex opencode; do
+    wire_check "$ide" "$ALT"; rc=$?
+    check "TAVILY_SEARCH_KEY_FILE: $ide --check, same path — current" test "$rc" -eq 0
+    wire_check "$ide" "$ALT2"; rc=$?
+    check "TAVILY_SEARCH_KEY_FILE: $ide --check, another path — behind" test "$rc" -eq 4
+    wire_check "$ide"; rc=$?
+    check "TAVILY_SEARCH_KEY_FILE: $ide --check, variable unset — behind" test "$rc" -eq 4
+done
+TAVILY_SEARCH_KEY_FILE="$ALT2" inst; rc=$?
+check "TAVILY_SEARCH_KEY_FILE: another path — install finishes" test "$rc" -eq 0
+check "TAVILY_SEARCH_KEY_FILE: another path — entries follow" py "$C" "d['mcpServers']['tavily']['env'] == {'TAVILY_SEARCH_KEY_FILE': '$ALT2'}"
+inst
+check "TAVILY_SEARCH_KEY_FILE unset again: claude entry has no env" py "$C" "'env' not in d['mcpServers']['tavily']"
+check "TAVILY_SEARCH_KEY_FILE unset again: codex entry has no env" py "$T" "'env' not in d['mcp_servers']['tavily']"
+check "TAVILY_SEARCH_KEY_FILE unset again: opencode entry has no environment" py "$O" "'environment' not in d['mcp']['tavily']"
+for ide in claude codex opencode; do
+    wire_check "$ide"; rc=$?
+    check "TAVILY_SEARCH_KEY_FILE unset again: $ide --check — current" test "$rc" -eq 0
+done
+
+# Other variables of the env stay, in every shape Codex allows.
+fresh
+TAVILY_SEARCH_KEY_FILE="$ALT" inst
+check "TAVILY_SEARCH_KEY_FILE: claude env keeps OTHER" py "$C" "d['mcpServers']['tavily']['env'] == {'OTHER': '1', 'TAVILY_SEARCH_KEY_FILE': '$ALT'}"
+check "TAVILY_SEARCH_KEY_FILE: codex env keeps OTHER" py "$T" "d['mcp_servers']['tavily']['env'] == {'OTHER': '1', 'TAVILY_SEARCH_KEY_FILE': '$ALT'}"
+check "TAVILY_SEARCH_KEY_FILE: the variable is written once" test "$(grep -c '^TAVILY_SEARCH_KEY_FILE' "$T")" = 1
+inst
+check "TAVILY_SEARCH_KEY_FILE unset again: claude env keeps OTHER only" py "$C" "d['mcpServers']['tavily']['env'] == {'OTHER': '1'}"
+check "TAVILY_SEARCH_KEY_FILE unset again: codex env keeps OTHER only" py "$T" "d['mcp_servers']['tavily']['env'] == {'OTHER': '1'}"
+for shape in inline dotted table; do
+    case "$shape" in
+        inline) body='env = { TAVILY_SEARCH_KEY_FILE = "/old/key", OTHER = "1" }\n' ;;
+        dotted) body='env.TAVILY_SEARCH_KEY_FILE = "/old/key"\nenv.OTHER = "1"\n' ;;
+        table)  body='\n[mcp_servers.tavily.env]\nTAVILY_SEARCH_KEY_FILE = "/old/key"\nOTHER = "1"\n' ;;
+    esac
+    codex_shape '[mcp_servers.tavily]\ncommand = "npx"\n'"$body"
+    check "TAVILY_SEARCH_KEY_FILE: stale path in Codex ($shape env), variable unset — removed, OTHER kept" py "$T" "d['mcp_servers']['tavily']['env'] == {'OTHER': '1'}"
+    fresh; printf '%b' '[mcp_servers.tavily]\ncommand = "npx"\n'"$body" > "$T"; TAVILY_SEARCH_KEY_FILE="$ALT" inst
+    check "TAVILY_SEARCH_KEY_FILE: stale path in Codex ($shape env), variable set — replaced" py "$T" "d['mcp_servers']['tavily']['env'] == {'OTHER': '1', 'TAVILY_SEARCH_KEY_FILE': '$ALT'}"
+done
+ENVKEY="$KEY"
+
 # ---------------------------------------------------------------- flags and wire.py
 run install.sh --ide; rc=$?
 check "install --ide without a value: exit 2" test "$rc" -eq 2
