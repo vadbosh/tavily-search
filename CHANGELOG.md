@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 — 2026-12-03
 
 - First release. Installs the Tavily MCP server (`tavily-mcp` 0.2.22,
   pinned) into Claude Code, Codex and Opencode as the fallback web search,
