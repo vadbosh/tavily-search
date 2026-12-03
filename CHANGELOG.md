@@ -9,8 +9,10 @@
   refuses every other tool.
 - The API key moves into one file, `~/.config/tavily-search/key` (0600). It
   is taken from `TAVILY_API_KEY` or an existing `tavily` entry and removed
-  from every entry. A different key in an entry stops the install before
-  anything is written.
+  from every user-level entry. A different key in an entry stops the install
+  before anything is written, and so does `uninstall.sh`; it also saves a key
+  the key file lacks before it removes the entry that holds it.
+  `TAVILY_SEARCH_KEY_FILE` at install is recorded in each entry.
 - A rule tells the model to use Tavily only after the ddg-search check
   search has confirmed a DuckDuckGo block.
 - `update.sh` moves the pin and checks that the new version still has the

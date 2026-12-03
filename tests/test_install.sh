@@ -439,7 +439,8 @@ check "env key differs from an entry: exit 2" test "$rc" -eq 2
 check "env key differs from an entry: names the claude file" grep -q "^    ~/.claude.json: a different Tavily key" "$TMP/out"
 # shellcheck disable=SC2088
 check "env key differs from an entry: names the codex file" grep -q "^    ~/.codex/config.toml: a different Tavily key" "$TMP/out"
-check "env key differs from an entry: says what to do" grep -q "put the right key in ~/.config/tavily-search/key and remove the other from that entry, or remove the entry, then run install again" "$TMP/out"
+check "env key differs from an entry: says what to do" grep -q "put the right key in ~/.config/tavily-search/key, or remove the other key from that entry by hand, then run again" "$TMP/out"
+check "env key differs from an entry: no longer points at removing the entry" test -z "$(grep "or remove the entry" "$TMP/out")"
 check "env key differs from an entry: nothing written, no proxy, no backup" sameas
 check "env key differs from an entry: no key file" test ! -e "$KF"
 
@@ -623,6 +624,15 @@ wkey key; rc=$?
 check "key directory is a symlink: exit 2" test "$rc" -eq 2
 # shellcheck disable=SC2088
 check "key directory is a symlink: says so" grep -q "~/.config/tavily-search is a symlink; not used" "$TMP/out"
+
+# A key file the proxy could not read (not UTF-8) is refused here too.
+fresh; noentries
+printf '\377\376 not utf-8\n' > "$KF"
+before="$(state)"
+inst; rc=$?
+check "key file that is not UTF-8: exit 2" test "$rc" -eq 2
+check "key file that is not UTF-8: says why" grep -q "not valid UTF-8; not used" "$TMP/out"
+check "key file that is not UTF-8: nothing written, no proxy, no backup" sameas
 
 # Whitespace inside a key: refused, and the message does not hold it.
 fresh; nofile
@@ -910,6 +920,66 @@ inst
 uninst --ide claude
 check "uninstall --ide: proxy stays while other assistants use it" test -e "$PX"
 check "uninstall --ide claude: codex entry stays" py "$T" "'tavily' in d['mcp_servers']"
+
+# uninstall takes the key out of the entries, so it checks the key as install
+# does: a key the key file does not hold is saved first, a different one stops it.
+fresh; nofile
+ENVKEY=''
+uninst; rc=$?
+check "uninstall, no key file, entries hold a key: finishes" test "$rc" -eq 0
+check "uninstall, no key file: the key file holds the key" test "$(cat "$KF")" = "$KEY"
+check "uninstall, no key file: mode 0600, directory 0700" test "$(mode_of "$KF")" = 600 -a "$(mode_of "$H/.config/tavily-search")" = 700
+check "uninstall, no key file: says where it came from" grep -q "written from ~/.claude.json" "$TMP/out"
+check "uninstall, no key file: the entries are gone" py "$C" "'tavily' not in d['mcpServers']"
+check "uninstall, no key file: the codex entry is gone" py "$T" "'tavily' not in d['mcp_servers']"
+check "uninstall, no key file: names the backups that hold the old key" grep -q "backup made by this run still holds the old key: ~/.local/state/tavily-search/backups" "$TMP/out"
+check "uninstall, no key file: the key is in the key file and the backups only" nokey
+
+fresh
+ENVKEY=''
+uninst; rc=$?
+check "uninstall, key file equal to the entries: finishes" test "$rc" -eq 0 -a "$(cat "$KF")" = "$KEY"
+check "uninstall, key file equal to the entries: nothing is written to it" test -z "$(grep "written from" "$TMP/out")"
+check "uninstall, key file equal to the entries: the entries are gone" py "$C" "'tavily' not in d['mcpServers']"
+
+fresh; nofile
+ENVKEY=''
+before="$(state)"
+uninst --dry-run; rc=$?
+check "uninstall --dry-run, no key file: exit 0" test "$rc" -eq 0
+check "uninstall --dry-run, no key file: says it would save the key" grep -q "would: .*written from ~/.claude.json" "$TMP/out"
+check "uninstall --dry-run, no key file: nothing written" test "$before" = "$(state)" -a ! -e "$KF" -a "$(nbackups)" = 0
+
+for flag in plain --purge-key --dry-run; do
+    fresh
+    mkdir -p "$(dirname "$PX")"; echo '# proxy' > "$PX"
+    printf 'other-key\n' > "$KF"
+    ENVKEY=''
+    before="$(state)"
+    if [ "$flag" = plain ]; then uninst; rc=$?; else uninst "$flag"; rc=$?; fi
+    check "uninstall $flag, key file differs from an entry: exit 2" test "$rc" -eq 2
+    # shellcheck disable=SC2088
+    check "uninstall $flag, differing key: names the claude file" grep -q "^    ~/.claude.json: a different Tavily key" "$TMP/out"
+    # shellcheck disable=SC2088
+    check "uninstall $flag, differing key: names the codex file" grep -q "^    ~/.codex/config.toml: a different Tavily key" "$TMP/out"
+    check "uninstall $flag, differing key: says what to do" grep -q "put the right key in ~/.config/tavily-search/key, or remove the other key from that entry by hand, then run again" "$TMP/out"
+    check "uninstall $flag, differing key: nothing removed, no backup" test "$before" = "$(state)" -a "$(nbackups)" = 0
+    check "uninstall $flag, differing key: the key file stays" test "$(cat "$KF")" = other-key
+done
+
+fresh; nofile
+sed -i.orig 's/test-key-123/other-key/' "$T" && rm "$T.orig"
+ENVKEY=''
+before="$(state)"
+uninst; rc=$?
+check "uninstall, two entries with two keys, no key file: exit 2, nothing removed, no key file" test "$rc" -eq 2 -a "$before" = "$(state)" -a ! -e "$KF"
+
+# An environment variable is not an entry: uninstall does not write a key file for it.
+fresh; nofile; noentries
+ENVKEY=env-key-456
+uninst; rc=$?
+check "uninstall, key only in the variable: finishes, no key file written" test "$rc" -eq 0 -a ! -e "$KF"
+ENVKEY="$KEY"
 
 check "key never printed: every run was checked ($KEYS_SEEN runs)" test "$KEYS_SEEN" -gt 60
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

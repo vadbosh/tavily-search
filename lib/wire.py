@@ -4,8 +4,10 @@
   wire.py <claude|codex|opencode> [--no-rule] [--remove] [--dry-run] [--check]
   wire.py proxy                   print where the proxy is installed
   wire.py keyfile                 print where the API key is kept
-  wire.py key [--dry-run]         create the key file from TAVILY_API_KEY, or from
-                                  the key an existing tavily entry holds
+  wire.py key [--dry-run] [--entries-only]
+                                  create the key file from TAVILY_API_KEY, or from
+                                  the key an existing tavily entry holds;
+                                  --entries-only leaves TAVILY_API_KEY out
   wire.py key-status              present 0600 | present <mode> | missing
   wire.py package                 print the pinned npm package
 
@@ -53,12 +55,15 @@ error), 4 --check found something to change, 1 a file could not be read or
 written.
 
 `key` has its own: 0 the key file was written, 3 it already holds a key (left
-alone), 2 no key anywhere (the caller asks for one), 1 it could not be written.
-It looks in TAVILY_API_KEY first, then in the env of every tavily entry, active
+alone), 2 no key anywhere (the caller asks for one) or a key it will not use (a
+link, blanks inside, not UTF-8, another key in an entry: the reason is on
+stderr and nothing is written), 1 it could not be written. It looks in the key
+file first, then in TAVILY_API_KEY, then in the env of every tavily entry, active
 or parked, in every file named above; a value written as a reference (`${NAME}`)
 is not a key and is skipped. It prints the source, never the key. It runs before
-the entries are rewritten, which is what removes the key from them. `key-status`
-exits 0 only for `present 0600`.
+the entries are rewritten or removed, which is what takes the key out of them
+(uninstall.sh runs it with --entries-only). `key-status` exits 0 only for
+`present 0600`.
 """
 import argparse
 import errno
@@ -834,7 +839,10 @@ def read_key_file():
     with os.fdopen(fd, "rb") as fh:
         if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
             raise Refused(f"{tilde(KEY_FILE)} is not a regular file; not used")
-        return fh.read(KEY_FILE_MAX).decode("utf-8", "replace").strip()
+        try:
+            return fh.read(KEY_FILE_MAX).decode("utf-8").strip()
+        except UnicodeDecodeError:      # the proxy reads it as UTF-8 and would stop with exit 2
+            raise Refused(f"{tilde(KEY_FILE)} is not valid UTF-8; not used")
 
 
 def entry_keys():
@@ -910,9 +918,11 @@ def write_key(value):
         os.close(dfd)
 
 
-def settle(dry_run):
+def settle(dry_run, entries_only=False):
     """The checks and the fixes that come before the key is used or written.
-    Returns (key, source, lines): key is the one that will be used."""
+    Returns (key file text, key, source, lines): key is the one that will be
+    used. entries_only: TAVILY_API_KEY is not a source (uninstall: it is not
+    ours to copy into a file)."""
     not_a_link(KEY_FILE)
     directory = os.path.dirname(KEY_FILE)
     not_a_link(directory)
@@ -923,7 +933,7 @@ def settle(dry_run):
     if text:
         key, source = text, tilde(KEY_FILE)
     else:
-        key, source = usable(os.environ.get(KEY_VAR)), KEY_VAR
+        key, source = (None if entries_only else usable(os.environ.get(KEY_VAR))), KEY_VAR
         if not key and entries:
             key, source = entries[0][1], tilde(entries[0][0])
         if key and has_blank(key):
@@ -934,8 +944,8 @@ def settle(dry_run):
         clash = other_keys(entries, key)
         if clash:
             raise Refused("\n".join(f"{tilde(path)}: a different Tavily key" for path in clash) +
-                          f"\nput the right key in {tilde(KEY_FILE)} and remove the other from that entry, "
-                          "or remove the entry, then run install again")
+                          f"\nput the right key in {tilde(KEY_FILE)}, or remove the other key from "
+                          "that entry by hand, then run again")
     lines = []
     for path, want, kind in ((KEY_FILE, 0o600, "file"), (directory, 0o700, "directory")):
         if kind == "directory" and KEY_FILE != DEFAULT_KEY_FILE:
@@ -946,9 +956,9 @@ def settle(dry_run):
     return (text or None), key, source, lines
 
 
-def cmd_key(dry_run):
+def cmd_key(dry_run, entries_only=False):
     try:
-        file_key, key, source, lines = settle(dry_run)
+        file_key, key, source, lines = settle(dry_run, entries_only)
     except Refused as exc:
         for text in str(exc).split("\n"):
             print(f"    {text}", file=sys.stderr)
@@ -963,7 +973,8 @@ def cmd_key(dry_run):
         return 3
     if key is None:
         # On stdout: install.sh asks for the key on this line and no other.
-        print(f"    no API key in {KEY_VAR} or in any tavily entry")
+        print("    no API key in any tavily entry" if entries_only
+              else f"    no API key in {KEY_VAR} or in any tavily entry")
         return 2
     if dry_run:
         print(f"    would: {tilde(KEY_FILE)} written from {source}")
@@ -1011,10 +1022,10 @@ def main(argv):
         print(KEY_FILE)
         return 0
     if argv[:1] == ["key"]:
-        if argv[1:] not in ([], ["--dry-run"]):
-            print("usage: wire.py key [--dry-run]", file=sys.stderr)
+        if not set(argv[1:]) <= {"--dry-run", "--entries-only"}:
+            print("usage: wire.py key [--dry-run] [--entries-only]", file=sys.stderr)
             return 1
-        return cmd_key(argv[1:] == ["--dry-run"])
+        return cmd_key("--dry-run" in argv, "--entries-only" in argv)
     if argv[:1] == ["key-status"]:
         return cmd_key_status()
     if argv[:1] == ["package"]:

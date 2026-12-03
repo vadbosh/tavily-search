@@ -94,7 +94,7 @@ With none of them, and no terminal, it stops with exit 2 before it writes
 anything. If an entry holds a key that differs from the one it would use,
 it also stops with exit 2. It names the files, never the keys, and leaves
 the choice to you. Put the right key in the key file, or remove the other
-one from that entry, then run the installer again.
+key from that entry by hand, then run the installer again.
 
 A key that came from `TAVILY_API_KEY` can be removed from the shell profile
 afterwards; the installer says so and does not edit the profile.
@@ -133,6 +133,13 @@ there and stays parked.
 It removes the entries (active or parked), the rule and the references to it,
 and the proxy. The key file stays, so that installing again does not ask for
 it; `--purge-key` deletes it too. Files it changes are backed up first.
+
+Removing an entry takes its key out of the configuration, so `uninstall.sh`
+checks the key before it removes anything, as the installer does. If an entry
+holds a key and the key file does not exist, it saves the key to the key file
+first and says so. If an entry holds a different key than the key file, it
+stops with exit 2 and removes nothing; `--purge-key` does not skip this
+check. `TAVILY_API_KEY` is not read.
 
 ## Tests
 
