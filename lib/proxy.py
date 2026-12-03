@@ -131,7 +131,7 @@ class Relay:
             except Exception as exc:         # one odd message must not stop the relay
                 # Fail closed: a line this relay could not parse is not
                 # forwarded at all. Testing its bytes for "tools/call" is not
-                # enough: JSON escapes (tools\/call, tools/call) spell
+                # enough: JSON escapes (tools\/call, \u0074ools/call) spell
                 # the same method, and the filter is the guarantee.
                 print(f"tavily-search proxy: dropped a message it could not parse ({type(exc).__name__})",
                       file=sys.stderr)
