@@ -23,7 +23,8 @@ MCP over stdio on both sides. Everything passes through unchanged except:
 
 The schema rewrite only keeps the model from being offered what the clamp
 would undo; the clamp is the guarantee, so a line from the client that cannot be
-parsed (not JSON, not valid UTF-8, nested too deep) is dropped with one line on
+parsed (not JSON, not valid UTF-8, nested too deep), or that parses to something
+other than one JSON object (a JSON-RPC batch), is dropped with one line on
 stderr, never forwarded: the server may read what this proxy cannot, and a
 tools/call would reach it unfiltered. A blank line is passed on. Replies of the
 server are passed on as they came when they cannot be understood. A tools/list
