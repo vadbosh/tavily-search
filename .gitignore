@@ -12,6 +12,8 @@ __pycache__/
 CLAUDE.local.md
 # Audit reports (the audit skill): work orders for this machine, not docs
 /review-*.md
+# Design specs and plans of the superpowers skills: working papers of this machine
+/docs/superpowers/
 
 # >>> ai-gitignore managed block (edit via ai-gitignore skill, not here) >>>
 # Claude Code

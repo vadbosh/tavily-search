@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The design spec and the implementation plan (`docs/superpowers/`) are no
+  longer part of the repository; `.gitignore` lists the directory.
+
 ## 0.1.1 — 2026-12-03
 
 - `.gitignore` is now the same file as ddg-search's: it also keeps assistant
