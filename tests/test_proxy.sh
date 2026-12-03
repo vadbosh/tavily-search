@@ -19,6 +19,7 @@ export TAVILY_SEARCH_KEY_FILE="$TMP/key"     # never the real key of this machin
 printf '%s\n' "$KEY" > "$TMP/key"
 export FAKE_LOG="$TMP/log"
 export FAKE_KEY_OUT="$TMP/key-seen"
+export FAKE_RAW="$TMP/raw"
 PROXY="$SRC/lib/proxy.py"
 FAKE="$SRC/tests/fake_tavily.py"
 
@@ -35,7 +36,7 @@ check() {
 # in $TMP/err, the log of what the server received in $FAKE_LOG, the replies
 # by id (as JSON) in $TMP/by_id.json, and the proxy's exit status in $rc.
 run_proxy() {
-    rm -f "$FAKE_LOG" "$FAKE_KEY_OUT"
+    rm -f "$FAKE_LOG" "$FAKE_KEY_OUT" "$FAKE_RAW"
     timeout 20 python3 "$PROXY" "$@" > "$TMP/out" 2> "$TMP/err"
     rc=$?
     python3 - "$TMP/out" "$TMP/by_id.json" <<'PY'
@@ -154,11 +155,44 @@ check "empty key file: exit 2, the server never started" test "$rc" -eq 2 -a ! -
 TAVILY_SEARCH_KEY_FILE="$TMP/blankkey" run_proxy python3 "$FAKE" <<< "$init"
 check "blank key file: exit 2, the server never started" test "$rc" -eq 2 -a ! -e "$FAKE_LOG"
 
+# A key file that exists but cannot be read is not a missing key.
+mkdir "$TMP/keydir"
+printf '\377\376 not utf-8\n' > "$TMP/badkey"
+for unreadable in keydir badkey; do
+    TAVILY_SEARCH_KEY_FILE="$TMP/$unreadable" run_proxy python3 "$FAKE" <<< "$init"
+    check "unreadable key file ($unreadable): exit 2, the server never started" test "$rc" -eq 2 -a ! -e "$FAKE_LOG"
+    check "unreadable key file ($unreadable): 'cannot read <path>: <reason>', not 'missing'" \
+        grep -q -E "^proxy.py: cannot read $TMP/$unreadable: ." "$TMP/err"
+    check "unreadable key file ($unreadable): the message does not say missing" test "$(grep -c -i 'missing' "$TMP/err")" -eq 0
+done
+if [ "$(id -u)" -eq 0 ]; then
+    printf '  skip  chmod 000 key file: running as root, chmod does not block reads (the directory and bad-bytes cases above stand in)\n'
+else
+    printf '%s\n' "$KEY" > "$TMP/lockedkey"
+    chmod 000 "$TMP/lockedkey"
+    TAVILY_SEARCH_KEY_FILE="$TMP/lockedkey" run_proxy python3 "$FAKE" <<< "$init"
+    check "chmod 000 key file: exit 2, 'cannot read <path>: <reason>'" \
+        test "$rc" -eq 2 && grep -q -E "^proxy.py: cannot read $TMP/lockedkey: ." "$TMP/err"
+    chmod 600 "$TMP/lockedkey"
+fi
+
 # ------------------------------------------------------------ the server side
 run_proxy /nonexistent/npx -y tavily-mcp@0 <<< "$init"
 check "missing npx: exit 127" test "$rc" -eq 127
 check "missing npx: one line on stderr" test "$(wc -l < "$TMP/err")" -eq 1
 check "missing npx: the line names the command" grep -q 'nonexistent/npx' "$TMP/err"
+
+run_proxy no-such-npx-xyz -y tavily-mcp@0 <<< "$init"
+check "bare command not on PATH: exit 127" test "$rc" -eq 127
+check "bare command not on PATH: one line on stderr" test "$(wc -l < "$TMP/err")" -eq 1
+check "bare command not on PATH: the line names the command" grep -q -F 'cannot start no-such-npx-xyz' "$TMP/err"
+check "bare command not on PATH: the line names the PATH searched" grep -q -F "PATH searched: $PATH" "$TMP/err"
+
+printf '#!/bin/sh\nexit 0\n' > "$TMP/noexec"
+chmod 644 "$TMP/noexec"
+run_proxy "$TMP/noexec" <<< "$init"
+check "command that cannot be executed: exit 126, not 127" test "$rc" -eq 126
+check "command that cannot be executed: the line names it" grep -q -F "$TMP/noexec" "$TMP/err"
 
 FAKE_TOOL_NAME=tavily-search run_proxy python3 "$FAKE" <<< "$list"
 check "renamed tool: one warning naming tavily_search" test "$(grep -c 'tavily_search.*not offered' "$TMP/err")" -eq 1
@@ -169,10 +203,28 @@ sys.exit(0 if r["L2"]["result"]["tools"] == [] else 1)
 PY
 run_proxy python3 "$FAKE" <<< "$list"
 check "no warning when the tool is there" test ! -s "$TMP/err"
+FAKE_TOOL_NAME=tavily-search FAKE_NEXT_CURSOR=1 run_proxy python3 "$FAKE" <<< "$list"
+check "tools/list with nextCursor: no warning (the tool may be on a later page)" test ! -s "$TMP/err"
+check "tools/list with nextCursor: the page is still filtered and sent" python3 - "$BY_ID" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert r["L2"]["result"]["tools"] == [] and r["L2"]["result"]["nextCursor"] == "page-2", r
+PY
+
+# M4: a whole float id is the same id as the integer; the server (Node) echoes 1
+echo '{"jsonrpc":"2.0","id":1.0,"method":"tools/list"}' > "$TMP/in"
+run_proxy python3 "$FAKE" < "$TMP/in"
+check "tools/list with id 1.0: the reply is filtered" python3 - "$BY_ID" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert [t["name"] for t in r["1"]["result"]["tools"]] == ["tavily_search"], r
+PY
 
 # Messages the proxy was not written for: one of them must not stop the session.
 {
     echo '{"jsonrpc":"2.0","id":11,"method":"tools/call","params":["x"]}'
+    echo '{"jsonrpc":"2.0","id":17,"method":"tools/call","params":"x"}'
+    echo '{"jsonrpc":"2.0","method":"tools/call","params":["x"]}'
     echo '{"jsonrpc":"2.0","id":12,"method":"tools/list","params":["x"]}'
     echo 'this is not json'
     echo '[1,2]'
@@ -192,7 +244,57 @@ assert [t["name"] for t in r["12"]["result"]["tools"]] == ["tavily_search"]
 a = json.loads(r["16"]["result"]["content"][0]["text"])
 assert a["max_results"] == 5 and a["query"] == "still alive", a
 PY
-check "malformed messages: array params passed on to the server" grep -q ' 11$' "$FAKE_LOG"
+check "tools/call with params that is not an object: an error reply, same code as a refused tool" python3 - "$BY_ID" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+for i in ("11", "15", "17"):
+    m = r[i]
+    assert "error" in m and "result" not in m and m["error"]["code"] == -32601, (i, m)
+PY
+check "tools/call with params that is not an object: never reached the server" \
+    test "$(grep -c -e ' 11$' -e ' 15$' -e ' 17$' -e '^tools/call - -$' "$FAKE_LOG")" -eq 0
+check "tools/list with array params is still passed on" grep -q ' 12$' "$FAKE_LOG"
+
+# A tools/call the proxy cannot parse must not reach the server: the server may
+# parse what Python cannot, and the filter is the guarantee. Nesting deeper than
+# json.loads can follow makes the handler raise.
+python3 - "$TMP/deep" <<'PY'
+import sys
+deep = "[" * 200000 + "]" * 200000
+with open(sys.argv[1], "w") as fh:
+    fh.write('{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"tavily_research","arguments":{"x":%s}}}\n' % deep)
+    fh.write('{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"tavily_search","arguments":{"query":"q","max_results":20,"x":%s}}}\n' % deep)
+    fh.write('{"jsonrpc":"2.0","method":"notifications/deep","params":{"x":%s}}\n' % deep)
+PY
+{ echo "$init"; cat "$TMP/deep"; search 21 '{"query":"after","max_results":9}'; } > "$TMP/in"
+run_proxy python3 "$FAKE" < "$TMP/in"
+check "unparsed tools/call: exit 0, the relay kept going" test "$rc" -eq 0
+check "unparsed tools/call: the server received the lines before it (init) and after it (21)" \
+    test "$(grep -c -E -e '"id": ?1,' -e '"id": ?21,' "$FAKE_RAW")" -eq 2
+check "unparsed tools/call (refused tool, id 20): the server never received it" test "$(grep -c -E '"id": ?20,' "$FAKE_RAW")" -eq 0
+check "unparsed tools/call (tavily_search, id 22): the server never received it" test "$(grep -c -E '"id": ?22,' "$FAKE_RAW")" -eq 0
+check "unparsed tools/call: one stderr line per dropped call" \
+    test "$(grep -c -F 'tavily-search proxy: dropped a tools/call it could not parse' "$TMP/err")" -eq 2
+check "an unparsed line that is not a tools/call is still forwarded" grep -q 'notifications/deep' "$FAKE_RAW"
+check "the call after the unparsed ones is clamped and answered" python3 - "$BY_ID" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+a = json.loads(r["21"]["result"]["content"][0]["text"])
+assert a["max_results"] == 5 and a["query"] == "after", a
+PY
+
+# The client closes our stdout early: the proxy must end, not hang on a child
+# that is blocked writing to a pipe nobody drains.
+python3 - "$TMP/many" <<'PY'
+import sys
+with open(sys.argv[1], "w") as fh:
+    for i in range(5000):
+        fh.write('{"jsonrpc":"2.0","id":%d,"method":"tools/list"}\n' % (i + 100))
+PY
+timeout 15 python3 "$PROXY" python3 "$FAKE" < "$TMP/many" 2> "$TMP/err" | head -c 1 > /dev/null
+statuses=("${PIPESTATUS[@]}")
+check "stdout closed early: the proxy ends within 15 s (not a timeout, 124)" test "${statuses[0]}" -ne 124
+check "stdout closed early: no traceback on stderr" test "$(grep -c -e Traceback -e BrokenPipe "$TMP/err")" -eq 0
 
 FAKE_EXIT=3 run_proxy python3 "$FAKE" <<< "$init"
 check "server exit status passed through (3)" test "$rc" -eq 3

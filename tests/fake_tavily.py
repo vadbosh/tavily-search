@@ -6,7 +6,11 @@ every tools/call, which it answers with the arguments it received, as JSON in
 one text item. Lines that are not JSON are ignored. Writes the value of its own
 TAVILY_API_KEY to KEY_OUT when it starts and appends one line per received
 request to LOG: `<method> <tool or -> <id>`. FAKE_TOOL_NAME renames the search
-tool; FAKE_EXIT is the exit status once stdin closes.
+tool; FAKE_EXIT is the exit status once stdin closes. FAKE_RAW is a file that
+gets the first 70 characters of every line received, written before the line is
+parsed, so a test can tell "never sent" from "sent and not understood".
+FAKE_NEXT_CURSOR=1 adds a nextCursor to the tools/list reply. Ids that are whole
+floats are echoed as integers, as a JavaScript server does.
 """
 import json
 import os
@@ -14,6 +18,7 @@ import sys
 
 LOG = os.environ.get("FAKE_LOG")
 KEY_OUT = os.environ.get("FAKE_KEY_OUT")
+RAW = os.environ.get("FAKE_RAW")
 SEARCH = os.environ.get("FAKE_TOOL_NAME", "tavily_search")
 
 if KEY_OUT:
@@ -21,6 +26,8 @@ if KEY_OUT:
         fh.write(os.environ.get("TAVILY_API_KEY", "<unset>"))
 if LOG:
     open(LOG, "a").close()
+if RAW:
+    open(RAW, "a").close()
 
 
 def tool(name, properties):
@@ -47,14 +54,19 @@ TOOLS = [tool(SEARCH, SEARCH_PROPS)] + [
 
 
 def reply(msg_id, result):
+    if isinstance(msg_id, float) and msg_id.is_integer():
+        msg_id = int(msg_id)
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg_id, "result": result}) + "\n")
     sys.stdout.flush()
 
 
 for line in sys.stdin:
+    if RAW:
+        with open(RAW, "a") as fh:
+            fh.write(line[:70].rstrip("\n") + "\n")
     try:
         msg = json.loads(line)
-    except ValueError:
+    except (ValueError, RecursionError):
         continue
     if not isinstance(msg, dict):
         continue
@@ -67,7 +79,10 @@ for line in sys.stdin:
         continue
     method = msg.get("method")
     if method == "tools/list":
-        reply(msg["id"], {"tools": TOOLS})
+        listing = {"tools": TOOLS}
+        if os.environ.get("FAKE_NEXT_CURSOR"):
+            listing["nextCursor"] = "page-2"
+        reply(msg["id"], listing)
     elif method == "tools/call":
         args = params.get("arguments", {}) if isinstance(params, dict) else {}
         reply(msg["id"], {"content": [{"type": "text", "text": json.dumps(args)}]})
