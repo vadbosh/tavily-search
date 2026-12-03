@@ -229,6 +229,8 @@ PY
     echo '{"jsonrpc":"2.0","id":12,"method":"tools/list","params":["x"]}'
     echo 'this is not json'
     echo '[1,2]'
+    # A JSON-RPC batch: an array is not a message the filter can judge.
+    echo '[{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"tavily_research","arguments":{"input":"x"}}}]'
     echo '{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"tavily_search","arguments":["x"]}}'
     echo '{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"tavily_search"}}'
     echo '{"jsonrpc":"2.0","id":15,"method":"tools/call"}'
@@ -237,6 +239,9 @@ PY
 } > "$TMP/in"
 run_proxy python3 "$FAKE" < "$TMP/in"
 check "malformed messages: exit 0, the proxy never stopped" test "$rc" -eq 0
+check "a JSON-RPC batch never reaches the server (fail closed)" test "$(grep -c '"id":18,' "$FAKE_RAW")" -eq 0
+check "non-object messages ([1,2], a batch) are dropped with a stderr line" \
+    test "$(grep -c -F 'tavily-search proxy: dropped a message that is not a JSON object' "$TMP/err")" -eq 2
 check "malformed messages: tools/list answered after them" python3 - "$BY_ID" <<'PY'
 import json, sys
 r = json.load(open(sys.argv[1]))

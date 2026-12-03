@@ -39,7 +39,7 @@ assistants:
 - on a call it sets `max_results` to at most 5, `search_depth` to `basic`
   and the four `include_*` options to false;
 - it refuses a call to any other tool, and it never forwards a message it
-  cannot parse;
+  cannot parse, or a batch of several messages in one array;
 - it reads the key file and hands the key to the server in its environment,
   nowhere else.
 

@@ -159,7 +159,10 @@ class Relay:
         # from_client drops it.
         msg = json.loads(raw)
         if not isinstance(msg, dict):
-            return raw
+            # A JSON-RPC batch is an array, and its tools/call would pass the
+            # filter unseen. MCP messages are objects; fail closed.
+            print("tavily-search proxy: dropped a message that is not a JSON object", file=sys.stderr)
+            return None
         method = msg.get("method")
         if method == "tools/list" and "id" in msg:
             with self.list_lock:
