@@ -17,6 +17,11 @@ QUIET=0
 TMP="$(mktemp -d)"
 trap 'rm -r "$TMP"' EXIT
 export PYTHONDONTWRITEBYTECODE=1
+# The interpreter the assertions run under. The code under test (install.sh,
+# lib/wire.py) keeps using python3, which may be an old one on purpose; parsing
+# TOML in an assertion needs 3.11+ (tomllib), so point CHECK_PY at one:
+#   PATH=/path/to/py310bin:$PATH CHECK_PY=/usr/bin/python3 bash tests/test_install.sh
+CHECK_PY="${CHECK_PY:-python3}"
 unset TAVILY_SEARCH_KEY_FILE
 KEY="test-key-123"
 RULE="tavily-search.md"
@@ -104,15 +109,19 @@ uninst() { run uninstall.sh "$@"; }
 # py FILE EXPR — evaluate EXPR with d = the parsed file (JSON or TOML); exit 1 when falsy.
 # EXPR is always a literal written in this file, never input from elsewhere.
 py() {
-    python3 - "$1" "$2" <<'PY'
+    "$CHECK_PY" - "$1" "$2" <<'PY'
 import json, sys
 path, expr = sys.argv[1], sys.argv[2]
 raw = open(path, encoding="utf-8").read()
 if path.endswith(".toml"):
     try:
         import tomllib
-    except ImportError:         # Python 3.10 and older; wire.py itself never uses tomli
-        import tomli as tomllib
+    except ImportError:
+        try:
+            import tomli as tomllib
+        except ImportError:
+            sys.exit("this check parses TOML and the interpreter running it has no tomllib "
+                     "(Python 3.11+): set CHECK_PY to one, e.g. CHECK_PY=/usr/bin/python3")
     d = tomllib.loads(raw)
 else:
     d = json.loads(raw)
@@ -128,6 +137,7 @@ ARGS="['$PX', 'npx', '-y', '$PKG']"
 # ---------------------------------------------------------------- first run
 fresh
 if inst; then ok "first run finishes"; else no "first run" "$(tail -5 "$TMP/out")"; fi
+cp "$TMP/out" "$TMP/out-first"
 first="$(state)"
 nb="$(nbackups)"
 inst; inst
@@ -161,7 +171,8 @@ for f in .claude/rules .codex/memories .config/opencode/instructions; do
 done
 check "key file untouched" test "$(cat "$KF")" = "$KEY"
 check "key string in no file but the key file and the backups" test -z "$(grep -rl --exclude-dir=backups --exclude=key -F "$KEY" "$H")"
-check "key string not printed" test -z "$(grep -F "$KEY" "$TMP/out")"
+check "key string not printed by the first run (the one that rewrites the entries)" test -z "$(grep -F "$KEY" "$TMP/out-first")"
+check "key string not printed by the third run" test -z "$(grep -F "$KEY" "$TMP/out")"
 
 # ---------------------------------------------------------------- entry shapes
 fresh
@@ -171,7 +182,7 @@ check "mcp.json present: entry updated there" py "$H/.claude/mcp.json" "d['mcpSe
 check "env left empty is removed" py "$H/.claude/mcp.json" "'env' not in d['mcpServers']['tavily']"
 
 fresh
-python3 - "$O" <<'PY'
+"$CHECK_PY" - "$O" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
 d["mcp"]["tavily"] = {"type": "local", "command": ["npx"], "environment": {"TAVILY_API_KEY": "x", "DEFAULT_PARAMETERS": "{}", "OTHER": "1"}}
@@ -181,15 +192,35 @@ inst
 check "opencode: only OTHER left of environment" py "$O" "d['mcp']['tavily']['environment'] == {'OTHER': '1'}"
 
 # ---------------------------------------------------------------- mcp-tools layouts
+# Parked or not, no tavily entry keeps the key: parking decides only whether the
+# command of the active file is rewritten.
+nokey() { test -z "$(grep -rl --exclude-dir=backups --exclude=key -F "$KEY" "$H")"; }
 fresh
 printf '{"mcpServers": {"x": {"command": "x"}}}\n' > "$H/.claude/mcp.json"
 printf '{"mcpServers": {"tavily": {"command": "npx", "args": ["old"], "env": {"TAVILY_API_KEY": "x"}}}}\n' > "$H/.claude/mcp-disabled.json"
-before="$(cat "$C")"
 inst
 check "claude parked: updated in mcp-disabled.json" py "$H/.claude/mcp-disabled.json" "d['mcpServers']['tavily']['args'] == $ARGS and 'env' not in d['mcpServers']['tavily']"
 check "claude parked: not added to mcp.json" py "$H/.claude/mcp.json" "'tavily' not in d['mcpServers']"
-check "claude parked: ~/.claude.json untouched" test "$before" = "$(cat "$C")"
+check "claude parked: ~/.claude.json entry cleaned of the key, command left" py "$C" "d['mcpServers']['tavily'] == {'type': 'stdio', 'command': 'npx', 'args': ['-y', 'tavily-mcp@0.2.0'], 'env': {'OTHER': '1'}, 'startup_timeout_sec': 30}"
+check "claude parked: key in no file" nokey
 check "claude parked: said so" grep -q "parked in" "$TMP/out"
+
+fresh
+printf '{"mcpServers": {"tavily": {"command": "npx", "args": ["old"], "env": {"TAVILY_API_KEY": "%s", "DEFAULT_PARAMETERS": "{}"}}}}\n' "$KEY" > "$H/.claude/mcp.json"
+printf '{"mcpServers": {"tavily": {"command": "npx", "args": ["old"]}}}\n' > "$H/.claude/mcp-disabled.json"
+inst
+check "claude parked: entry in mcp.json cleaned, command left" py "$H/.claude/mcp.json" "d['mcpServers']['tavily'] == {'command': 'npx', 'args': ['old']}"
+check "claude parked, key in mcp.json: key in no file" nokey
+
+fresh
+cp "$T" "$H/.codex/mcp-disabled.toml"
+inst
+check "codex parked: updated in mcp-disabled.toml" py "$H/.codex/mcp-disabled.toml" "d['mcp_servers']['tavily']['args'] == $ARGS and d['mcp_servers']['tavily']['env'] == {'OTHER': '1'}"
+check "codex parked: config.toml entry cleaned of the key, command left" py "$T" "d['mcp_servers']['tavily']['command'] == 'npx' and d['mcp_servers']['tavily']['args'] == ['-y', 'tavily-mcp'] and d['mcp_servers']['tavily']['env'] == {'OTHER': '1'} and d['mcp_servers']['tavily']['startup_timeout_sec'] == 20"
+check "codex parked: rest of config.toml kept" py "$T" "d['model'] == 'gpt' and d['mcp_servers']['context7'] and d['features']['hooks']"
+check "codex parked: key in no file" nokey
+before="$(cat "$T")"; inst
+check "codex parked: second run changes nothing" test "$before" = "$(cat "$T")"
 
 fresh
 mv "$T" "$H/.codex/mcp-disabled.toml"
@@ -199,13 +230,27 @@ check "codex parked: updated in mcp-disabled.toml" py "$H/.codex/mcp-disabled.to
 check "codex parked: not added to config.toml" py "$T" "'mcp_servers' not in d"
 
 fresh
-python3 - "$O" <<'PY'
+printf '[mcp_servers.tavily]\ncommand = "npx"\nenv = { TAVILY_API_KEY = "%s" }\n' "$KEY" > "$T"
+printf '[mcp_servers.tavily]\ncommand = "npx"\n' > "$H/.codex/mcp-disabled.toml"
+inst
+check "codex parked: inline env with only the key — no env left, command kept" py "$T" "d['mcp_servers']['tavily'] == {'command': 'npx'}"
+check "codex parked, inline env: key in no file" nokey
+fresh
+printf '[mcp_servers.tavily]\ncommand = "npx"\nenv.TAVILY_API_KEY = "%s"\nenv.OTHER = "1"\nenv.DEFAULT_PARAMETERS = "{}"\n' "$KEY" > "$T"
+printf '[mcp_servers.tavily]\ncommand = "npx"\n' > "$H/.codex/mcp-disabled.toml"
+inst
+check "codex parked: dotted env — only OTHER left" py "$T" "d['mcp_servers']['tavily']['env'] == {'OTHER': '1'} and d['mcp_servers']['tavily']['command'] == 'npx'"
+check "codex parked, dotted env: key in no file" nokey
+
+fresh
+python3 - "$O" "$KEY" <<'PY'
 import json, sys
-d = json.load(open(sys.argv[1])); d["mcp"]["tavily"] = {"type": "local", "command": ["npx"], "enabled": False}
+d = json.load(open(sys.argv[1])); d["mcp"]["tavily"] = {"type": "local", "command": ["npx"], "enabled": False, "environment": {"TAVILY_API_KEY": sys.argv[2]}}
 open(sys.argv[1], "w").write(json.dumps(d))
 PY
 inst
 check "opencode parked: enabled false kept" py "$O" "d['mcp']['tavily']['enabled'] is False and d['mcp']['tavily']['codemode'] is False"
+check "opencode parked: key in no file" nokey
 
 # ---------------------------------------------------------------- flags and edges
 fresh
@@ -272,7 +317,7 @@ one_table="len([l for l in open('$T') if l.strip().startswith('[mcp_servers') an
 
 codex_shape '[mcp_servers.tavily] # search\ncommand = "npx"\nargs = ["tavily-mcp"]\n'
 check "codex: header with a comment — valid, pinned" py "$T" "d['mcp_servers']['tavily']['args'] == $ARGS"
-check "codex: header with a comment — one table" python3 -I -c "import sys; sys.exit(0 if $one_table else 1)"
+check "codex: header with a comment — one table" "$CHECK_PY" -I -c "import sys; sys.exit(0 if $one_table else 1)"
 codex_shape '[ mcp_servers . "tavily" ]\n"command" = "npx"\n"args" = ["tavily-mcp"]\n'
 check "codex: spaces and quotes in the header — valid, pinned" py "$T" "d['mcp_servers']['tavily']['args'] == $ARGS"
 codex_shape '[mcp_servers.tavily]\ncommand = "npx"\nargs = ["tavily-mcp"]\nenv = { TAVILY_API_KEY = "x", DEFAULT_PARAMETERS = "{}", OTHER = "1" }\n'
@@ -304,6 +349,28 @@ if python3 -c 'import tomllib' 2>/dev/null; then
     check "codex: unparsable config.toml — refused" test "$rc" -ne 0
     check "codex: unparsable config.toml — unchanged" test "$(cat "$T")" = "$(printf 'model = "m"\n[broken\n')"
 fi
+
+# A value with an escaped quote and backslash survives the rewrite unchanged — on
+# Python 3.8-3.10 the env is read by pattern, not by a parser.
+codex_shape '[mcp_servers.tavily]\ncommand = "npx"\nenv = { OTHER = "a\\"b\\\\c", TAVILY_API_KEY = "x" }\n'
+check "codex: inline env, escaped quote and backslash kept as they were" py "$T" "d['mcp_servers']['tavily']['env'] == {'OTHER': 'a\"b\\\\c'}"
+before="$(cat "$T")"; inst
+check "codex: inline env, escapes — second run changes nothing" test "$before" = "$(cat "$T")"
+
+# Remove with no entry of ours leaves opencode.json alone, an empty "mcp" included.
+fresh
+printf '{"mcp": {}, "theme": "x"}\n' > "$O"
+before="$(cat "$O")"
+uninst
+check "uninstall: opencode.json without our entry is not rewritten" test "$before" = "$(cat "$O")"
+
+# A symlinked config stays a symlink; the target is what changes.
+fresh
+mv "$C" "$H/real-claude.json"
+ln -s "$H/real-claude.json" "$C"
+inst
+check "claude.json as a symlink: still a symlink" test -L "$C"
+check "claude.json as a symlink: target wired" py "$H/real-claude.json" "d['mcpServers']['tavily']['args'] == $ARGS"
 
 # ---------------------------------------------------------------- remote entries
 fresh
@@ -339,11 +406,27 @@ check "XDG_DATA_HOME: entry points there" py "$C" "d['mcpServers']['tavily']['ar
 check "XDG_STATE_HOME: backups go there" test -d "$TMP/xdg-state/tavily-search/backups"
 
 # ---------------------------------------------------------------- uninstall
+# install.sh overwrites a differing rule in all three assistants: three backups.
 fresh
 inst
-echo "# my note" >> "$H/.claude/rules/$RULE"
+for d in .claude/rules .codex/memories .config/opencode/instructions; do echo "# edit $d" >> "$H/$d/$RULE"; done
+inst
+check "install: three edited rules, three backups" test "$(find "$BK" -type f -name "*-$RULE.bak.*" | wc -l | tr -d ' ')" = 3
+check "install: each backup holds its own edit" test "$(grep -l '^# edit ' "$BK"/*-"$RULE".bak.* | wc -l | tr -d ' ')" = 3
+
+fresh
+inst
+echo "# my note claude" >> "$H/.claude/rules/$RULE"
+echo "# my note codex" >> "$H/.codex/memories/$RULE"
+echo "# my note opencode" >> "$H/.config/opencode/instructions/$RULE"
+echo "# my proxy edit" >> "$PX"
 if uninst; then ok "uninstall finishes"; else no "uninstall" "$(tail -5 "$TMP/out")"; fi
-check "uninstall: an edited rule is backed up first" test "$(grep -l '# my note' "$BK"/* 2>/dev/null | wc -l | tr -d ' ')" = 1
+for ide in claude codex opencode; do
+    check "uninstall: the $ide rule edit has its own backup" test "$(grep -l "# my note $ide\$" "$BK/$ide-$RULE".bak.* 2>/dev/null | wc -l | tr -d ' ')" = 1
+done
+check "uninstall: three rule backups, no more" test "$(find "$BK" -type f -name "*-$RULE.bak.*" | wc -l | tr -d ' ')" = 3
+check "uninstall: an edited proxy is backed up first" test "$(grep -l '# my proxy edit' "$BK"/proxy.py.bak.* 2>/dev/null | wc -l | tr -d ' ')" = 1
+check "key string not printed by uninstall" test -z "$(grep -F "$KEY" "$TMP/out")"
 check "uninstall: claude entry gone, other kept" py "$C" "'tavily' not in d['mcpServers'] and 'other' in d['mcpServers']"
 check "uninstall: codex section gone, rest kept" py "$T" "'tavily' not in d['mcp_servers'] and d['features']['hooks']"
 check "uninstall: opencode entry and rule gone" py "$O" "'tavily' not in d['mcp'] and len(d['instructions']) == 1"

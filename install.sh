@@ -61,9 +61,11 @@ python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' || { bad "tavily-se
 
 STAMP="$(date +%Y%m%d-%H%M%S)"
 
-# install_file SRC DST — copy if missing or different; back up what it replaces.
+# install_file SRC DST TAG — copy if missing or different; back up what it
+# replaces, as TAG-<name>: the three assistants' copies of one rule share a
+# name, and one STAMP, so without the tag each would overwrite the last.
 install_file() {
-    local src="$1" dst="$2"
+    local src="$1" dst="$2" tag="$3"
     if [ -f "$dst" ] && [ ! -L "$dst" ] && cmp -s "$src" "$dst"; then
         say "    = $(tilde "$dst")"; return
     fi
@@ -72,7 +74,7 @@ install_file() {
     if [ -e "$dst" ] || [ -L "$dst" ]; then
         if [ -f "$dst" ] && [ ! -L "$dst" ]; then
             mkdir -p "$STATE/backups" && chmod 700 "$STATE" "$STATE/backups"
-            cp -p "$dst" "$STATE/backups/$(basename "$dst").bak.$STAMP"
+            cp -p "$dst" "$STATE/backups/${tag:+$tag-}$(basename "$dst").bak.$STAMP"
         fi
         rm -f "$dst"
         say "    ~ $(tilde "$dst")"
@@ -101,7 +103,7 @@ fi
 # ---------------------------------------------------------------- proxy
 # Every assistant starts the server through it, so it is installed first.
 say "proxy:"
-install_file "$SRC/lib/proxy.py" "$(python3 "$SRC/lib/wire.py" proxy)"
+install_file "$SRC/lib/proxy.py" "$(python3 "$SRC/lib/wire.py" proxy)" ""
 
 # ---------------------------------------------------------------- assistants
 found=0
@@ -119,7 +121,7 @@ for ide in claude codex opencode; do
     fi
     found=$((found + 1))
     say "$ide:"
-    [ "$WITH_RULE" -eq 1 ] && install_file "$SRC/rules/$RULE" "$rules/$RULE"
+    [ "$WITH_RULE" -eq 1 ] && install_file "$SRC/rules/$RULE" "$rules/$RULE" "$ide"
     args=("$ide")
     [ "$WITH_RULE" -eq 1 ] || args+=(--no-rule)
     [ "$DRY_RUN" -eq 1 ] && args+=(--dry-run)

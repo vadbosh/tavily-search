@@ -54,8 +54,9 @@ for ide in claude codex opencode; do
             # A copy edited by hand is kept, as install.sh keeps what it overwrites.
             if [ -f "$rules/$RULE" ] && ! cmp -s "$SRC/rules/$RULE" "$rules/$RULE"; then
                 mkdir -p "$STATE/backups" && chmod 700 "$STATE" "$STATE/backups"
-                cp -p "$rules/$RULE" "$STATE/backups/$RULE.bak.$STAMP"
-                printf '    edited copy kept in %s\n' "$(tilde "$STATE/backups/$RULE.bak.$STAMP")"
+                # Named by assistant: the three copies share a name and a STAMP.
+                cp -p "$rules/$RULE" "$STATE/backups/$ide-$RULE.bak.$STAMP"
+                printf '    edited copy kept in %s\n' "$(tilde "$STATE/backups/$ide-$RULE.bak.$STAMP")"
             fi
             rm -f "$rules/$RULE"; printf '    - %s\n' "$(tilde "$rules/$RULE")"
         fi
@@ -72,7 +73,15 @@ done
 proxy="$(python3 "$SRC/lib/wire.py" proxy)"
 if [ -z "$ONLY_IDE" ] && [ -e "$proxy" ]; then
     if [ "$DRY_RUN" -eq 1 ]; then printf 'would remove %s\n' "$(tilde "$proxy")"
-    else rm -f "$proxy"; rmdir "$(dirname "$proxy")" 2>/dev/null || true; printf -- '- %s\n' "$(tilde "$proxy")"; fi
+    else
+        # A proxy edited by hand is kept, as install.sh keeps one it overwrites.
+        if [ -f "$proxy" ] && ! cmp -s "$SRC/lib/proxy.py" "$proxy"; then
+            mkdir -p "$STATE/backups" && chmod 700 "$STATE" "$STATE/backups"
+            cp -p "$proxy" "$STATE/backups/$(basename "$proxy").bak.$STAMP"
+            printf 'edited copy kept in %s\n' "$(tilde "$STATE/backups/$(basename "$proxy").bak.$STAMP")"
+        fi
+        rm -f "$proxy"; rmdir "$(dirname "$proxy")" 2>/dev/null || true; printf -- '- %s\n' "$(tilde "$proxy")"
+    fi
 fi
 
 # The key stays unless asked: it is the user's secret, and not ours to lose.

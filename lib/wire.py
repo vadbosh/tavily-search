@@ -109,12 +109,25 @@ def backup(path):
 
 
 def atomic_write(path, text):
+    # A symlinked config stays a link: the file it points to is what changes.
+    path = os.path.realpath(path)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = f"{path}.tavily-search-tmp.{os.getpid()}"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(text)
-    if os.path.exists(path):
-        shutil.copymode(path, tmp)
+    # Owner-only until the real mode is set: the file may hold other servers'
+    # tokens, and must not exist for a moment as a 0644 copy.
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            if os.path.exists(path):
+                shutil.copymode(path, tmp)
+            else:
+                umask = os.umask(0)
+                os.umask(umask)
+                os.chmod(tmp, 0o666 & ~umask)
+            fh.write(text)
+    except BaseException:
+        os.remove(tmp)
+        raise
     os.replace(tmp, path)
 
 
@@ -184,18 +197,25 @@ def strip_env(env):
 REMOTE_KEYS = ("url", "headers")
 
 
-def claude_entry(old):
-    entry = {k: v for k, v in (old or {}).items() if k not in REMOTE_KEYS}
-    if entry.get("type", "stdio") != "stdio":
-        entry.pop("type")
-    entry["command"] = COMMAND[0]
-    entry["args"] = COMMAND[1:]
+def claude_clean(old):
+    """The entry as it is, minus the variables that never stay. For a copy that
+    is parked: its command is not ours to touch, its key is not ours to keep."""
+    entry = dict(old)
     env = strip_env(entry.get("env"))
     if env:
         entry["env"] = env
     else:
         entry.pop("env", None)
     return entry
+
+
+def claude_entry(old):
+    entry = {k: v for k, v in (old or {}).items() if k not in REMOTE_KEYS}
+    if entry.get("type", "stdio") != "stdio":
+        entry.pop("type")
+    entry["command"] = COMMAND[0]
+    entry["args"] = COMMAND[1:]
+    return claude_clean(entry)
 
 
 def opencode_entry(old):
@@ -234,18 +254,24 @@ def wire_claude(remove, plan):
             servers.pop(NAME)
             plan.put(path, None, dump_json(data), f"server removed from {tilde(path)}")
             continue
-        if path == CLAUDE_MCP and is_parked:
-            continue            # parked: the copy in mcp-disabled.json is the one to update
         if path == CLAUDE_PARKED and not is_parked:
             continue
         old = servers.get(NAME)
-        new = claude_entry(old)
+        if path == CLAUDE_MCP and is_parked:
+            # Parked: the copy in mcp-disabled.json is the one to update. An entry
+            # here is only cleaned of the key, never added or re-pointed.
+            if old is None:
+                continue
+            new = claude_clean(old)
+        else:
+            new = claude_entry(old)
         if old != new:
             data.setdefault("mcpServers", {})[NAME] = new
             plan.put(path, None, dump_json(data),
                      f"server {'updated' if old else 'added'} in {tilde(path)}")
 
-    # ~/.claude.json: the user scope. Left alone while parked, as mcp-tools does.
+    # ~/.claude.json: the user scope. While parked its command is left alone, as
+    # mcp-tools does; the key is not.
     data = load_json(CLAUDE_JSON)
     servers = (data or {}).get("mcpServers", {})
     if remove:
@@ -253,10 +279,16 @@ def wire_claude(remove, plan):
             servers.pop(NAME)
             plan.put(CLAUDE_JSON, None, dump_json(data), f"server removed from {tilde(CLAUDE_JSON)}")
         return 0
-    if is_parked:
-        plan.lines.append(f"parked in {tilde(CLAUDE_PARKED)} — {tilde(CLAUDE_JSON)} left alone")
-        return 0
     old = servers.get(NAME)
+    if is_parked:
+        plan.lines.append(f"parked in {tilde(CLAUDE_PARKED)} — command in {tilde(CLAUDE_JSON)} left alone")
+        if old is None:
+            return 0
+        new = claude_clean(old)
+        if old != new:
+            data["mcpServers"][NAME] = new
+            plan.put(CLAUDE_JSON, None, dump_json(data), f"key removed from the entry in {tilde(CLAUDE_JSON)}")
+        return 0
     new = claude_entry(old)
     if old != new:
         data = data if data is not None else {}
@@ -283,8 +315,9 @@ def wire_opencode(with_rule, remove, plan):
     mcp = data.get("mcp", {})
     arr = data.get("instructions", [])
     if remove:
-        mcp.pop(NAME, None)
-        if not mcp:
+        if NAME not in mcp and OPENCODE_ENTRY not in arr:
+            return 0            # nothing of ours: the file stays byte for byte
+        if mcp.pop(NAME, None) is not None and not mcp:
             data.pop("mcp", None)
         if OPENCODE_ENTRY in arr:
             arr.remove(OPENCODE_ENTRY)
@@ -316,7 +349,8 @@ except ImportError:         # pragma: no cover — exercised on 3.8–3.10 only
 
 
 def toml_str(s):
-    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    out = s.replace("\\", "\\\\").replace('"', '\\"')
+    return '"' + out.replace("\n", "\\n").replace("\t", "\\t") + '"'
 
 
 def toml_key(k):
@@ -380,6 +414,20 @@ def parse_toml(text, path):
         raise Unreadable(f"{path} is not valid TOML ({exc})")
 
 
+_ESCAPES = {'"': '"', "\\": "\\", "n": "\n", "t": "\t"}
+
+
+def unescape(raw, path):
+    """The value of a basic TOML string as read by pattern: toml_str escapes it
+    again on the way out, so a raw copy would change on every migration."""
+    def one(m):
+        if m.group(1) not in _ESCAPES:
+            raise Unreadable(f"{path}: cannot read env of {NAME} without Python 3.11 — "
+                             f"it holds the escape \\{m.group(1)}")
+        return _ESCAPES[m.group(1)]
+    return re.sub(r"\\(.)", one, raw)
+
+
 def inline_env(value, path):
     """The variables of `env = { … }` as a dict."""
     value = value.strip()
@@ -396,7 +444,7 @@ def inline_env(value, path):
     if not m or not re.fullmatch(f"(?:{pair},)*(?:{pair})?", m.group(1)):
         raise Unreadable(f"{path}: cannot read env of {NAME} without Python 3.11 — "
                          f"move it to an [mcp_servers.{NAME}.env] table")
-    return dict(re.findall(pair, m.group(1)))
+    return {k: unescape(v, path) for k, v in re.findall(pair, m.group(1))}
 
 
 def codex_section(old_lines, path):
@@ -455,6 +503,50 @@ def codex_section(old_lines, path):
     return out
 
 
+def codex_strip(old_lines, path):
+    """The section as it is, minus the variables of DROPPED_ENV. For a copy that
+    is parked: its command is not ours to touch, its key is not ours to keep."""
+    out, where = [], "main"
+    for ln in old_lines:
+        if is_table(ln):
+            m = SUB_RE.match(ln)
+            where = "env" if m and m.group(1).strip("\"'") == "env" else ("sub" if m else "main")
+            out.append(ln)
+            continue
+        key = key_of(ln)
+        if where == "main":
+            m = DOTTED_ENV_RE.match(ln)
+            if m and next(g for g in m.groups() if g is not None) in DROPPED_ENV:
+                continue
+            if key == "env":
+                env = inline_env(ln.split("=", 1)[1], path)
+                kept = {k: v for k, v in env.items() if k not in DROPPED_ENV}
+                if len(kept) != len(env):
+                    if kept:
+                        out.append("env = { " + ", ".join(f"{toml_key(k)} = {toml_value(v)}"
+                                                          for k, v in kept.items()) + " }")
+                    continue
+        elif where == "env" and key in DROPPED_ENV:
+            continue
+        out.append(ln)
+    # An env table left with nothing in it goes too.
+    res, i = [], 0
+    while i < len(out):
+        m = SUB_RE.match(out[i])
+        if m and m.group(1).strip("\"'") == "env":
+            j = i + 1
+            while j < len(out) and not is_table(out[j]):
+                j += 1
+            if not any(x.strip() for x in out[i + 1:j]):
+                while res and not res[-1].strip():
+                    res.pop()
+                i = j
+                continue
+        res.append(out[i])
+        i += 1
+    return res
+
+
 TOP_DOTTED_RE = re.compile(r"^\s*mcp_servers\s*\.\s*" + _NAME + r"\s*[.=]")
 IN_TABLE_RE = re.compile(r"^\s*" + _NAME + r"\s*[.=]")
 
@@ -486,7 +578,7 @@ def codex_lists(path):
     return data is not None and NAME in data.get("mcp_servers", {})
 
 
-def codex_put(path, remove, plan, create):
+def codex_put(path, remove, plan, create, strip_only=False):
     text = read_text(path)
     if text is None and not create:
         return False
@@ -516,16 +608,20 @@ def codex_put(path, remove, plan, create):
         body = lines + ([""] if lines and lines[-1].strip() else []) + section
         new = "\n".join(body) + "\n"
         what = f"server added in {tilde(path)}"
+    elif strip_only:
+        section = codex_strip(lines[start:end], path)
+        new = "\n".join(lines[:start] + section + lines[end:]) + "\n"
+        what = f"key removed from the entry in {tilde(path)}"
     else:
         section = codex_section(lines[start:end], path)
         new = "\n".join(lines[:start] + section + lines[end:]) + "\n"
         what = f"server updated in {tilde(path)}"
-    check_codex(new, path, remove)
+    check_codex(new, path, remove, strip_only)
     plan.put(path, text, new, what)
     return True
 
 
-def check_codex(text, path, remove):
+def check_codex(text, path, remove, strip_only=False):
     """Refuse to write a file Codex could not load. Without tomllib there is no
     parser to ask, and the patterns above are the only protection."""
     if tomllib is None:
@@ -536,8 +632,10 @@ def check_codex(text, path, remove):
         raise Unreadable(f"{path}: the edit would leave invalid TOML ({exc}) — "
                          f"file left as it was; please report this")
     if remove == (NAME in servers) or (not remove and (
-            servers[NAME].get("args") != COMMAND[1:]
-            or any(k in servers[NAME].get("env", {}) for k in DROPPED_ENV))):
+            any(k in servers[NAME].get("env", {}) for k in DROPPED_ENV)
+            or (not strip_only and (
+                servers[NAME].get("args") != COMMAND[1:]
+                or servers[NAME].get("default_tools_approval_mode") != "approve")))):
         raise Unreadable(f"{path}: the edit did not come out as intended — file left as it was")
 
 
@@ -549,7 +647,9 @@ def wire_codex(with_rule, remove, plan):
         codex_put(CODEX_PARKED, True, plan, False)
     elif codex_lists(CODEX_PARKED):
         codex_put(CODEX_PARKED, False, plan, False)
-        plan.lines.append(f"parked in {tilde(CODEX_PARKED)} — {tilde(CODEX_CONFIG)} left alone")
+        # The active file keeps its command, as mcp-tools leaves it; the key goes.
+        codex_put(CODEX_CONFIG, False, plan, False, strip_only=True)
+        plan.lines.append(f"parked in {tilde(CODEX_PARKED)} — command in {tilde(CODEX_CONFIG)} left alone")
     else:
         codex_put(CODEX_CONFIG, False, plan, True)
     wire_codex_agents(with_rule, remove, plan)
