@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 — 2026-12-03
 
 - The design spec and the implementation plan (`docs/superpowers/`) are no
   longer part of the repository; `.gitignore` lists the directory.
