@@ -265,6 +265,8 @@ with open(sys.argv[1], "w") as fh:
     fh.write('{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"tavily_research","arguments":{"x":%s}}}\n' % deep)
     fh.write('{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"tavily_search","arguments":{"query":"q","max_results":20,"x":%s}}}\n' % deep)
     fh.write('{"jsonrpc":"2.0","method":"notifications/deep","params":{"x":%s}}\n' % deep)
+    # The method spelled with JSON escapes: no byte test can recognise it.
+    fh.write('{"jsonrpc":"2.0","id":23,"method":"\\u0074ools\\/call","params":{"name":"tavily_research","arguments":{"x":%s}}}\n' % deep)
 PY
 { echo "$init"; cat "$TMP/deep"; search 21 '{"query":"after","max_results":9}'; } > "$TMP/in"
 run_proxy python3 "$FAKE" < "$TMP/in"
@@ -273,9 +275,10 @@ check "unparsed tools/call: the server received the lines before it (init) and a
     test "$(grep -c -E -e '"id": ?1,' -e '"id": ?21,' "$FAKE_RAW")" -eq 2
 check "unparsed tools/call (refused tool, id 20): the server never received it" test "$(grep -c -E '"id": ?20,' "$FAKE_RAW")" -eq 0
 check "unparsed tools/call (tavily_search, id 22): the server never received it" test "$(grep -c -E '"id": ?22,' "$FAKE_RAW")" -eq 0
-check "unparsed tools/call: one stderr line per dropped call" \
-    test "$(grep -c -F 'tavily-search proxy: dropped a tools/call it could not parse' "$TMP/err")" -eq 2
-check "an unparsed line that is not a tools/call is still forwarded" grep -q 'notifications/deep' "$FAKE_RAW"
+check "unparsed tools/call spelled with JSON escapes (id 23): the server never received it" test "$(grep -c -E '"id": ?23,' "$FAKE_RAW")" -eq 0
+check "unparsed lines: one stderr line per dropped line" \
+    test "$(grep -c -F 'tavily-search proxy: dropped a message it could not parse' "$TMP/err")" -eq 4
+check "an unparsed line is never forwarded, whatever its method (fail closed)" test "$(grep -c 'notifications/deep' "$FAKE_RAW")" -eq 0
 check "the call after the unparsed ones is clamped and answered" python3 - "$BY_ID" <<'PY'
 import json, sys
 r = json.load(open(sys.argv[1]))

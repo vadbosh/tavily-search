@@ -129,12 +129,13 @@ class Relay:
             try:
                 out = self.route(raw)
             except Exception as exc:         # one odd message must not stop the relay
-                if b'"tools/call"' in raw:   # the filter is the guarantee: fail closed
-                    print("tavily-search proxy: dropped a tools/call it could not parse", file=sys.stderr)
-                    out = None
-                else:
-                    print(f"proxy.py: passed on unchanged: {exc!r}", file=sys.stderr)
-                    out = raw
+                # Fail closed: a line this relay could not parse is not
+                # forwarded at all. Testing its bytes for "tools/call" is not
+                # enough: JSON escapes (tools\/call, tools/call) spell
+                # the same method, and the filter is the guarantee.
+                print(f"tavily-search proxy: dropped a message it could not parse ({type(exc).__name__})",
+                      file=sys.stderr)
+                out = None
             if out is not None:
                 self.to_child(out)
         with self.in_lock:                   # EOF: the child ends when it has answered
