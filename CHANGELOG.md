@@ -1,0 +1,18 @@
+# Changelog
+
+## Unreleased
+
+- First release. Installs the Tavily MCP server (`tavily-mcp` 0.2.22,
+  pinned) into Claude Code, Codex and Opencode as the fallback web search,
+  behind a proxy. The proxy offers one tool, `tavily_search`, caps a search
+  at 5 results with `search_depth: basic` and no images or raw content, and
+  refuses every other tool.
+- The API key moves into one file, `~/.config/tavily-search/key` (0600). It
+  is taken from `TAVILY_API_KEY` or an existing `tavily` entry and removed
+  from every entry. A different key in an entry stops the install before
+  anything is written.
+- A rule tells the model to use Tavily only after the ddg-search check
+  search has confirmed a DuckDuckGo block.
+- `update.sh` moves the pin and checks that the new version still has the
+  schema properties the proxy removes or caps; `release.sh check` reports
+  the key file's presence and mode.

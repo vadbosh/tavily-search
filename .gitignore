@@ -3,3 +3,7 @@ __pycache__/
 *.bak.*
 /review-*.md
 /kb/
+
+# Assistant entry points of this machine, not the project's
+AGENTS.md
+CLAUDE.md
