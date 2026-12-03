@@ -134,7 +134,11 @@
 
 Not delegated: it touches the user's real configuration and an external remote.
 
-- [ ] **Step 1:** `./install.sh --dry-run`, show the output to the user.
+The user's order (2026-12-03): remove the old setup first, then a clean install, and do not lose the key.
+
+- [ ] **Step 0 (done 2026-12-03, before any task ran):** the key was saved to `~/.config/tavily-search/key` (0600, dir 0700) from `$TAVILY_API_KEY`; its hash matched the plain key in `~/.codex/config.toml`. The canon `~/ai-config-source` has no Tavily (`rg -i --no-ignore --hidden tavily` → 0 files), so `sync.sh` cannot bring the old entry back. `TAVILY_API_KEY` stays in the shell profile until Step 3 passes.
+- [ ] **Step 1:** `./uninstall.sh --dry-run`, then `./uninstall.sh` (never `--purge-key`). It removes the old hand-made `tavily` entries from `~/.claude.json`, `~/.claude/mcp.json` and `~/.codex/config.toml`. Verify with `jq` that no `mcpServers.tavily` and no `[mcp_servers.tavily]` remain, and that the key file is still there with the same hash. `projects./AI_P/statusline.disabledMcpServers` in `~/.claude.json` lists `tavily`: that project's own choice, left as it is.
+- [ ] **Step 1b:** `./install.sh --dry-run`, show the output to the user.
 - [ ] **Step 2:** `./install.sh`; then `wire.py key-status` → `present 0600`; `rg -c TAVILY_API_KEY ~/.claude.json ~/.claude/mcp.json` → no matches in the `tavily` entries (check with `jq`, not by printing the files); `secrets-redact --filter < ~/.codex/config.toml | rg -n 'mcp_servers.tavily' -A4` shows no key line.
 - [ ] **Step 3:** restart the assistant, then `python3 tests/live_probe.py` → ≥ 1 URL, exit 0 (one credit).
 - [ ] **Step 4:** tell the user that `TAVILY_API_KEY` can be removed from the shell profile, and that the backups in `~/.local/state/tavily-search/backups/` hold the old key.
