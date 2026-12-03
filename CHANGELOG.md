@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 — 2026-12-03
 
 - `.gitignore` is now the same file as ddg-search's: it also keeps assistant
   artifacts (`.claude/`, `.codex/`, `.memsearch/` and others), local notes and
