@@ -22,10 +22,13 @@ MCP over stdio on both sides. Everything passes through unchanged except:
              (query, time_range, topic, dates, domains) is unchanged.
 
 The schema rewrite only keeps the model from being offered what the clamp
-would undo; the clamp is the guarantee, so a line that looks like a tools/call
-and cannot be handled is dropped, not forwarded. Any other line that cannot be
-understood is passed on as it came. A tools/list reply with a nextCursor does
-not warn about a missing tool: it may be on a later page.
+would undo; the clamp is the guarantee, so a line from the client that cannot be
+parsed (not JSON, not valid UTF-8, nested too deep) is dropped with one line on
+stderr, never forwarded: the server may read what this proxy cannot, and a
+tools/call would reach it unfiltered. A blank line is passed on. Replies of the
+server are passed on as they came when they cannot be understood. A tools/list
+reply with a nextCursor does not warn about a missing tool: it may be on a
+later page.
 
 Exit status is the child's; 127 when the command is not found, 126 when it
 exists and cannot be executed; 2 when the key file is missing, empty or
@@ -107,6 +110,9 @@ class Relay:
     def __init__(self, argv, key):
         env = dict(os.environ)
         env["TAVILY_API_KEY"] = key
+        # The defaults of the parent's shell would add what the clamp does not
+        # know of (include_answer, country, include_domains…).
+        env.pop("DEFAULT_PARAMETERS", None)
         self.child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0, env=env)
         self.out_lock = threading.Lock()     # our stdout: replies from the child
         self.in_lock = threading.Lock()      # the child's stdin: requests from the client
@@ -147,10 +153,11 @@ class Relay:
     def route(self, raw):
         """The bytes to send to the child, or None when the proxy dealt with
         the message itself."""
-        try:
-            msg = json.loads(raw)
-        except ValueError:
+        if not raw.strip():
             return raw
+        # No try: a line that does not parse (bad UTF-8 included) raises, and
+        # from_client drops it.
+        msg = json.loads(raw)
         if not isinstance(msg, dict):
             return raw
         method = msg.get("method")

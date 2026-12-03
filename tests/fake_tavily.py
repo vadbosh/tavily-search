@@ -8,7 +8,10 @@ TAVILY_API_KEY to KEY_OUT when it starts and appends one line per received
 request to LOG: `<method> <tool or -> <id>`. FAKE_TOOL_NAME renames the search
 tool; FAKE_EXIT is the exit status once stdin closes. FAKE_RAW is a file that
 gets the first 70 characters of every line received, written before the line is
-parsed, so a test can tell "never sent" from "sent and not understood".
+parsed, so a test can tell "never sent" from "sent and not understood". Bytes
+that are not UTF-8 are replaced, as Node replaces them. FAKE_DP_OUT is a file
+that gets the value of the server's own DEFAULT_PARAMETERS (`<unset>` when it
+has none) when it starts.
 FAKE_NEXT_CURSOR=1 adds a nextCursor to the tools/list reply. Ids that are whole
 floats are echoed as integers, as a JavaScript server does.
 """
@@ -19,11 +22,15 @@ import sys
 LOG = os.environ.get("FAKE_LOG")
 KEY_OUT = os.environ.get("FAKE_KEY_OUT")
 RAW = os.environ.get("FAKE_RAW")
+DP_OUT = os.environ.get("FAKE_DP_OUT")
 SEARCH = os.environ.get("FAKE_TOOL_NAME", "tavily_search")
 
 if KEY_OUT:
     with open(KEY_OUT, "w") as fh:
         fh.write(os.environ.get("TAVILY_API_KEY", "<unset>"))
+if DP_OUT:
+    with open(DP_OUT, "w") as fh:
+        fh.write(os.environ.get("DEFAULT_PARAMETERS", "<unset>"))
 if LOG:
     open(LOG, "a").close()
 if RAW:
@@ -60,7 +67,8 @@ def reply(msg_id, result):
     sys.stdout.flush()
 
 
-for line in sys.stdin:
+for raw_line in sys.stdin.buffer:
+    line = raw_line.decode("utf-8", "replace")
     if RAW:
         with open(RAW, "a") as fh:
             fh.write(line[:70].rstrip("\n") + "\n")

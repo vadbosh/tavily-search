@@ -20,6 +20,7 @@ printf '%s\n' "$KEY" > "$TMP/key"
 export FAKE_LOG="$TMP/log"
 export FAKE_KEY_OUT="$TMP/key-seen"
 export FAKE_RAW="$TMP/raw"
+export FAKE_DP_OUT="$TMP/dp-seen"
 PROXY="$SRC/lib/proxy.py"
 FAKE="$SRC/tests/fake_tavily.py"
 
@@ -36,7 +37,7 @@ check() {
 # in $TMP/err, the log of what the server received in $FAKE_LOG, the replies
 # by id (as JSON) in $TMP/by_id.json, and the proxy's exit status in $rc.
 run_proxy() {
-    rm -f "$FAKE_LOG" "$FAKE_KEY_OUT" "$FAKE_RAW"
+    rm -f "$FAKE_LOG" "$FAKE_KEY_OUT" "$FAKE_RAW" "$FAKE_DP_OUT"
     timeout 20 python3 "$PROXY" "$@" > "$TMP/out" 2> "$TMP/err"
     rc=$?
     python3 - "$TMP/out" "$TMP/by_id.json" <<'PY'
@@ -285,6 +286,36 @@ r = json.load(open(sys.argv[1]))
 a = json.loads(r["21"]["result"]["content"][0]["text"])
 assert a["max_results"] == 5 and a["query"] == "after", a
 PY
+
+# A line that is not valid UTF-8 is not forwarded either: Node replaces the bad
+# byte and parses the rest, so the server would see a tools/call the proxy never
+# filtered. A line that is not JSON at all is dropped the same way.
+{
+    echo "$init"
+    printf '{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"tavily_research","arguments":{"input":"a\377b"}}}\n'
+    printf '{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"tavily_search","arguments":{"query":"q\377","max_results":20}}}\n'
+    echo 'this is not json either'
+    search 32 '{"query":"after bytes","max_results":9}'
+} > "$TMP/in"
+run_proxy python3 "$FAKE" < "$TMP/in"
+check "invalid UTF-8: exit 0, the relay kept going" test "$rc" -eq 0
+check "invalid UTF-8 (refused tool, id 30): the server never received it" test "$(grep -c -E '"id": ?30,' "$FAKE_RAW")" -eq 0
+check "invalid UTF-8 (tavily_search, id 31): the server never received it" test "$(grep -c -E '"id": ?31,' "$FAKE_RAW")" -eq 0
+check "a line that is not JSON: the server never received it" test "$(grep -c 'this is not json either' "$FAKE_RAW")" -eq 0
+check "invalid UTF-8 and not JSON: one stderr line each, naming the error" \
+    test "$(grep -c -F 'tavily-search proxy: dropped a message it could not parse (UnicodeDecodeError)' "$TMP/err")" -eq 2 \
+    -a "$(grep -c -F 'tavily-search proxy: dropped a message it could not parse' "$TMP/err")" -eq 3
+check "the call after the invalid line is clamped and answered" python3 - "$BY_ID" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+a = json.loads(r["32"]["result"]["content"][0]["text"])
+assert a["max_results"] == 5 and a["query"] == "after bytes", a
+assert "30" not in r and "31" not in r, sorted(r)
+PY
+
+# DEFAULT_PARAMETERS of the shell would add defaults the clamp does not know of.
+DEFAULT_PARAMETERS='{"include_answer":true,"country":"france"}' run_proxy python3 "$FAKE" <<< "$init"
+check "DEFAULT_PARAMETERS of the parent is not handed to the server" test "$(cat "$FAKE_DP_OUT")" = "<unset>"
 
 # The client closes our stdout early: the proxy must end, not hang on a child
 # that is blocked writing to a pipe nobody drains.
