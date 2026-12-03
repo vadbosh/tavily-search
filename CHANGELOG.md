@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `.gitignore` is now the same file as ddg-search's: it also keeps assistant
+  artifacts (`.claude/`, `.codex/`, `.memsearch/` and others), local notes and
+  editor and OS noise out of git.
+
 ## 0.1.0 — 2026-12-03
 
 - First release. Installs the Tavily MCP server (`tavily-mcp` 0.2.22,
