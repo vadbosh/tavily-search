@@ -13,8 +13,8 @@ block. The primary search is
 > [!IMPORTANT]
 > The API key lives in one file, `~/.config/tavily-search/key`, mode 0600.
 > No assistant configuration holds it. The installer takes it from
-> `TAVILY_API_KEY` or from an existing `tavily` entry and removes it from
-> every user-level entry, in the files listed under "What goes where".
+> `TAVILY_API_KEY` or from an existing `tavily` entry. It removes the key
+> from every user-level entry, in the files listed under "What goes where".
 > Entries of a single project (`projects` in `~/.claude.json`, a project's
 > `.mcp.json`) are neither read nor changed. The backups it makes first still
 > hold the old key; the installer prints where they are.
@@ -103,8 +103,8 @@ To rotate the key, write the new one into the file. The file must not be a
 symbolic link; a key directory managed as a link is refused as well. Set
 `TAVILY_SEARCH_KEY_FILE` when you run `install.sh` to use another path. The
 installer records the absolute path in every `tavily` entry, as
-`env.TAVILY_SEARCH_KEY_FILE` (a path, not a secret), so the server finds the
-file without the variable in the environment of the assistant. Run the
+`env.TAVILY_SEARCH_KEY_FILE`. It is a path, not a secret. The server then
+finds the file without the variable in the environment of the assistant. Run the
 installer again without the variable, and the entries go back to the default
 path. `python3 lib/wire.py keyfile` prints the path in use.
 

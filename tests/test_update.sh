@@ -285,6 +285,20 @@ relcheck
 check "release: wire.py cannot name the proxy path — said" rg -q -F "python3 lib/wire.py proxy" "$TMP/out"
 check "release: wire.py cannot name the proxy path — the check fails" test "$rc" -eq 3
 
+# Before the first numbered heading the rest of the check still runs.
+copy nohead '# Changelog
+
+## Unreleased
+
+- First release.
+'
+relcheck
+check "release: no numbered heading — the check fails" test "$rc" -eq 3
+check "release: no numbered heading — says so" rg -q -F "version:      none" "$TMP/out"
+check "release: no numbered heading — still reports the installed copies" rg -q -F "installed:" "$TMP/out"
+check "release: no numbered heading — still reports the key file" rg -q "key file:" "$TMP/out"
+check "release: no numbered heading — never says everything agrees" test -z "$(rg -F 'everything agrees' "$TMP/out")"
+
 # ---------------------------------------------------------------- live_probe.py
 # Stub `npx`es: one is the fake server; the other's server never answers and
 # never exits (a grandchild that keeps the stdout pipe open, as npm exec does).

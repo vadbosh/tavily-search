@@ -38,20 +38,24 @@ LIST
 check() {
     local v bad=0 n=0 stale=0 ide rc key list
     v="$(version)"
-    if [ -z "$v" ]; then echo "  version:      none — no '## X.Y.Z — date' heading in CHANGELOG.md"; return 3; fi
-    echo "  version:      $v (CHANGELOG.md), server $(python3 lib/wire.py package)"
-    if git rev-parse -q --verify "refs/tags/v$v" >/dev/null; then
-        echo "  git tag:      v$v exists"
-        local since
-        since="$(git rev-list --count "v$v..HEAD")"
-        if [ "$since" -eq 0 ]; then
-            echo "  unreleased:   nothing since v$v"
-        else
-            echo "  unreleased:   $since commit(s) since v$v"
-            grep -q '^## Unreleased' CHANGELOG.md || { echo "                and no '## Unreleased' section describes them"; bad=1; }
-        fi
+    if [ -z "$v" ]; then
+        # Before the first release the rest of the check is still worth having.
+        echo "  version:      none — no '## X.Y.Z — date' heading in CHANGELOG.md"; bad=1
     else
-        echo "  git tag:      v$v MISSING — ./release.sh tag"; bad=1
+        echo "  version:      $v (CHANGELOG.md), server $(python3 lib/wire.py package)"
+        if git rev-parse -q --verify "refs/tags/v$v" >/dev/null; then
+            echo "  git tag:      v$v exists"
+            local since
+            since="$(git rev-list --count "v$v..HEAD")"
+            if [ "$since" -eq 0 ]; then
+                echo "  unreleased:   nothing since v$v"
+            else
+                echo "  unreleased:   $since commit(s) since v$v"
+                grep -q '^## Unreleased' CHANGELOG.md || { echo "                and no '## Unreleased' section describes them"; bad=1; }
+            fi
+        else
+            echo "  git tag:      v$v MISSING — ./release.sh tag"; bad=1
+        fi
     fi
     [ -z "$(git status --porcelain)" ] || { echo "  working tree: uncommitted changes"; bad=1; }
     list="$(installed)" || { echo "  installed:    cannot tell where the proxy is installed — python3 lib/wire.py proxy failed"; stale=1; }
