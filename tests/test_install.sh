@@ -6,8 +6,9 @@
 #
 # HOME is a temporary directory for every case: nothing here touches the real
 # configuration. No network and no real npx: a stub named npx stands in on PATH,
-# and the key is a made-up string. The key file is prepared by the test here;
-# install.sh does not write it yet.
+# and every key is a made-up string. Most cases start with the key file already
+# in place (fresh); the migration cases remove it first. stdin is /dev/null for
+# every run except the one that gives install.sh a terminal.
 
 set -uo pipefail
 
@@ -98,12 +99,34 @@ EOF
     printf '@/somewhere/other.md\n' > "$H/.codex/AGENTS.md"
 }
 # The environment of every run: a temporary HOME, the stub npx, the test key in
-# the variable the user's shell would have, no XDG override.
-run() {
-    local script="$1"; shift
-    env HOME="$H" PATH="$TMP/bin:$PATH" TAVILY_API_KEY="$KEY" XDG_STATE_HOME='' XDG_DATA_HOME='' XDG_CONFIG_HOME='' \
-        bash "$SRC/$script" "$@" > "$TMP/out" 2>&1
+# the variable the user's shell would have (ENVKEY; empty = no key in it), no XDG
+# override.
+ENVKEY="$KEY"
+KEYS_SEEN=0
+# No run may print a key, whichever the source: checked on every output.
+leaks() {
+    local k
+    for k in "$KEY" env-key-456 entry-key-789 typed-key-1; do
+        if grep -qF -- "$k" "$TMP/out"; then no "key printed" "$1 printed a key"; return; fi
+    done
+    KEYS_SEEN=$((KEYS_SEEN + 1))
 }
+run() {
+    local script="$1" rc=0; shift
+    env HOME="$H" PATH="$TMP/bin:$PATH" TAVILY_API_KEY="$ENVKEY" XDG_STATE_HOME='' XDG_DATA_HOME='' XDG_CONFIG_HOME='' \
+        bash "$SRC/$script" "$@" > "$TMP/out" 2>&1 < /dev/null || rc=$?
+    leaks "$script $*"
+    return "$rc"
+}
+# wire.py, run the way install.sh runs it.
+wkey() {
+    local rc=0
+    env HOME="$H" TAVILY_API_KEY="$ENVKEY" XDG_STATE_HOME='' XDG_DATA_HOME='' XDG_CONFIG_HOME='' \
+        python3 "$SRC/lib/wire.py" "$@" > "$TMP/out" 2>&1 < /dev/null || rc=$?
+    leaks "wire.py $*"
+    return "$rc"
+}
+mode_of() { "$CHECK_PY" -c 'import os, sys; print(format(os.stat(sys.argv[1]).st_mode & 0o777, "o"))' "$1"; }
 inst()   { run install.sh "$@"; }
 uninst() { run uninstall.sh "$@"; }
 # py FILE EXPR — evaluate EXPR with d = the parsed file (JSON or TOML); exit 1 when falsy.
@@ -378,6 +401,185 @@ printf '{"mcpServers":{"tavily":{"type":"http","url":"https://example.invalid/mc
 inst
 check "claude: a remote entry becomes a local one" py "$C" "d['mcpServers']['tavily'] == {'command': 'python3', 'args': $ARGS}"
 
+# ---------------------------------------------------------------- the key file
+# Where the key comes from. Every case starts with the key file removed. The
+# other holders of the key are told apart by value, so the source is visible in
+# the file: env-key-456 (the variable), entry-key-789 (an entry).
+nofile() { rm -r "$H/.config/tavily-search"; }
+noentries() { printf '{}\n' > "$C"; printf 'model = "gpt"\n' > "$T"; printf '{}\n' > "$O"; }
+
+fresh; nofile
+inst; rc=$?
+check "key from env: install finishes" test "$rc" -eq 0
+check "key from env: file holds the key" test "$(cat "$KF")" = "$KEY"
+check "key from env: file mode 0600" test "$(mode_of "$KF")" = 600
+check "key from env: directory mode 0700" test "$(mode_of "$H/.config/tavily-search")" = 700
+check "key from env: names the source" grep -q "written from TAVILY_API_KEY" "$TMP/out"
+check "key from env: says the variable can leave the profile" grep -q "removed from your shell profile" "$TMP/out"
+check "key from env: no entry holds the key" nokey
+check "key from env: the backup of an entry that held it is named" grep -q "backup made by this run still holds the old key: ~/.local/state/tavily-search/backups" "$TMP/out"
+inst
+check "key from env: second run keeps the file" test "$(cat "$KF")" = "$KEY"
+check "key from env: second run does not repeat the profile hint" test -z "$(grep "profile" "$TMP/out")"
+check "key from env: second run does not name the backups" test -z "$(grep "old key" "$TMP/out")"
+
+fresh; nofile
+ENVKEY=env-key-456
+sed -i.orig 's/test-key-123/entry-key-789/' "$C" "$T" && rm "$C.orig" "$T.orig"
+inst
+check "key from env wins over an entry" test "$(cat "$KF")" = "env-key-456"
+ENVKEY="$KEY"
+
+fresh; nofile; noentries
+printf '{"mcpServers": {"tavily": {"command": "npx", "env": {"TAVILY_API_KEY": "%s"}}}}\n' "$KEY" > "$C"
+ENVKEY=''
+inst
+check "key from claude entry: file holds it" test "$(cat "$KF")" = "$KEY"
+check "key from claude entry: names the file" grep -q "written from ~/.claude.json" "$TMP/out"
+check "key from claude entry: no profile hint" test -z "$(grep "profile" "$TMP/out")"
+check "key from claude entry: no entry holds it" nokey
+check "key from claude entry: backup named" grep -q "still holds the old key" "$TMP/out"
+
+fresh; nofile
+printf '{}\n' > "$C"
+inst
+check "key from codex entry: file holds it" test "$(cat "$KF")" = "$KEY"
+check "key from codex entry: names the file" grep -q "written from ~/.codex/config.toml" "$TMP/out"
+check "key from codex entry: mode 0600" test "$(mode_of "$KF")" = 600
+check "key from codex entry: no entry holds it afterwards" nokey
+check "key from codex entry: other variable of env kept" py "$T" "d['mcp_servers']['tavily']['env'] == {'OTHER': '1'}"
+
+fresh; nofile; noentries
+printf '[mcp_servers.tavily]\ncommand = "npx"\nenv = { OTHER = "1", TAVILY_API_KEY = "a\\"b" }\n' > "$T"
+inst
+check "key from codex inline env: read, escapes undone" test "$(cat "$KF")" = 'a"b'
+fresh; nofile; noentries
+printf '[mcp_servers.tavily]\ncommand = "npx"\nenv.TAVILY_API_KEY = '"'%s'"'\n' "$KEY" > "$T"
+inst
+check "key from codex dotted env (literal string): read" test "$(cat "$KF")" = "$KEY"
+fresh; nofile; noentries
+printf '[mcp_servers.tavily]\ncommand = "npx"\n' > "$T"
+printf '[mcp_servers.tavily]\ncommand = "npx"\n\n[mcp_servers.tavily.env]\nTAVILY_API_KEY = "%s"\n' "$KEY" > "$H/.codex/mcp-disabled.toml"
+inst
+check "key from a parked codex entry: read" test "$(cat "$KF")" = "$KEY"
+check "key from a parked codex entry: gone from it" nokey
+fresh; nofile; noentries
+printf '{"mcpServers": {"tavily": {"command": "npx", "env": {"TAVILY_API_KEY": "%s"}}}}\n' "$KEY" > "$H/.claude/mcp-disabled.json"
+inst
+check "key from a parked claude entry: read" test "$(cat "$KF")" = "$KEY"
+check "key from a parked claude entry: gone from it" nokey
+fresh; nofile; noentries
+python3 - "$O" "$KEY" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d["mcp"] = {"tavily": {"type": "local", "command": ["npx"], "environment": {"TAVILY_API_KEY": sys.argv[2]}}}
+open(sys.argv[1], "w").write(json.dumps(d))
+PY
+inst
+check "key from an opencode entry: read" test "$(cat "$KF")" = "$KEY"
+check "key from an opencode entry: gone from it" nokey
+
+# A reference is not a key.
+fresh; nofile; noentries
+# shellcheck disable=SC2016  # the ${...} is the point: a reference, not an expansion
+printf '{"mcpServers": {"tavily": {"command": "npx", "env": {"TAVILY_API_KEY": "${TAVILY_API_KEY}"}}}}\n' > "$C"
+# shellcheck disable=SC2016
+printf '[mcp_servers.tavily]\ncommand = "npx"\n\n[mcp_servers.tavily.env]\nTAVILY_API_KEY = "${TAVILY_API_KEY}"\n' > "$T"
+ENVKEY=''
+before="$(state)"
+inst; rc=$?
+check "reference is not a key: exit 2" test "$rc" -eq 2
+check "reference is not a key: says what to set" grep -q "set TAVILY_API_KEY or create" "$TMP/out"
+# shellcheck disable=SC2088  # the tilde is what install.sh prints
+check "reference is not a key: names the key file" grep -q "~/.config/tavily-search/key" "$TMP/out"
+check "reference is not a key: no IDE file changed, nothing installed" test "$before" = "$(state)"
+check "reference is not a key: no key file" test ! -e "$KF"
+check "reference is not a key: no proxy" test ! -e "$PX"
+check "reference is not a key: no backups" test "$(nbackups)" = 0
+ENVKEY="$KEY"
+inst
+check "reference, then the variable set: the variable is the key" test "$(cat "$KF")" = "$KEY"
+
+# No key at all, and --dry-run: reported, nothing written, no failure.
+fresh; nofile; noentries
+ENVKEY=''
+inst --dry-run; rc=$?
+check "no key, --dry-run: exit 0" test "$rc" -eq 0
+check "no key, --dry-run: says it would ask" grep -q "would ask for the API key" "$TMP/out"
+check "no key, --dry-run: no key file" test ! -e "$KF"
+ENVKEY="$KEY"
+fresh; nofile
+inst --dry-run
+check "key from env, --dry-run: no key file" test ! -e "$KF"
+check "key from env, --dry-run: says where from" grep -q "would: .*written from TAVILY_API_KEY" "$TMP/out"
+
+# A key file that is there wins and stays untouched.
+fresh
+printf 'other-key\n' > "$KF"
+ENVKEY=env-key-456
+wkey key; rc=$?
+check "existing key file wins: wire.py key exits 3" test "$rc" -eq 3
+check "existing key file wins: untouched" test "$(cat "$KF")" = "other-key"
+inst
+check "existing key file wins: install leaves it" test "$(cat "$KF")" = "other-key"
+check "existing key file wins: entries still lose their key" nokey
+ENVKEY="$KEY"
+# An empty file counts as no key, and comes out 0600 whatever it was.
+fresh
+: > "$KF"; chmod 644 "$KF"
+wkey key; rc=$?
+check "empty key file: filled" test "$rc" -eq 0 -a "$(cat "$KF")" = "$KEY"
+check "empty key file: mode 0600" test "$(mode_of "$KF")" = 600
+
+# key-status
+fresh
+wkey key-status; rc=$?
+check "key-status: present 0600" test "$rc" -eq 0 -a "$(cat "$TMP/out")" = "present 0600"
+chmod 644 "$KF"
+wkey key-status; rc=$?
+check "key-status: present 644, exit non-zero" test "$rc" -ne 0 -a "$(cat "$TMP/out")" = "present 644"
+rm "$KF"
+wkey key-status; rc=$?
+check "key-status: missing, exit non-zero" test "$rc" -ne 0 -a "$(cat "$TMP/out")" = "missing"
+wkey key --bogus; rc=$?
+check "wire.py key: an unknown argument is refused" test "$rc" -eq 1
+
+# With a terminal on stdin and no key anywhere, install.sh asks, and does not echo.
+fresh; nofile; noentries
+"$CHECK_PY" - "$SRC/install.sh" "$H" "$TMP/bin" "$TMP/out" <<'PY'
+import os, pty, select, sys
+script, home, bindir, outfile = sys.argv[1:5]
+env = {k: v for k, v in os.environ.items() if k != "TAVILY_API_KEY"}
+env.update(HOME=home, PATH=bindir + ":" + env["PATH"], XDG_STATE_HOME="", XDG_DATA_HOME="", XDG_CONFIG_HOME="")
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvpe("bash", ["bash", script], env)
+buf, sent = b"", False
+while True:
+    r, _, _ = select.select([fd], [], [], 20)
+    if not r:
+        break
+    try:
+        chunk = os.read(fd, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    buf += chunk
+    if not sent and b"(not shown)" in buf:
+        os.write(fd, b"typed-key-1\n")
+        sent = True
+_, status = os.waitpid(pid, 0)
+open(outfile, "wb").write(buf)
+sys.exit(os.waitstatus_to_exitcode(status) if hasattr(os, "waitstatus_to_exitcode") else (status >> 8))
+PY
+rc=$?
+leaks "install.sh on a terminal"
+check "terminal: install finishes" test "$rc" -eq 0
+check "terminal: key file holds the typed key" test "$(cat "$KF")" = "typed-key-1"
+check "terminal: mode 0600" test "$(mode_of "$KF")" = 600
+check "terminal: no profile hint for a typed key" test -z "$(grep "profile" "$TMP/out")"
+check "terminal: the entries are wired" py "$C" "d['mcpServers']['tavily']['args'] == $ARGS"
+
 # ---------------------------------------------------------------- flags and wire.py
 run install.sh --ide; rc=$?
 check "install --ide without a value: exit 2" test "$rc" -eq 2
@@ -453,5 +655,6 @@ uninst --ide claude
 check "uninstall --ide: proxy stays while other assistants use it" test -e "$PX"
 check "uninstall --ide claude: codex entry stays" py "$T" "'tavily' in d['mcp_servers']"
 
+check "key never printed: every run was checked ($KEYS_SEEN runs)" test "$KEYS_SEEN" -gt 60
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

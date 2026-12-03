@@ -14,6 +14,11 @@
 #                                  one tool (tavily_search), arguments clamped,
 #                                  the API key read from a file and handed to
 #                                  the server, nowhere else
+#   ~/.config/tavily-search/key    the API key, one file, mode 0600. Taken from
+#                                  TAVILY_API_KEY or from a tavily entry that
+#                                  held it (before the entries are rewritten);
+#                                  asked for on a terminal; with neither the
+#                                  script stops (exit 2) before writing anything
 #   ~/.claude.json  ~/.claude/mcp.json  ~/.codex/config.toml  opencode.json
 #                                  the server entry, wired by lib/wire.py; it
 #                                  never holds the key
@@ -100,6 +105,45 @@ else
     say "    = npx found ($(command -v npx))"
 fi
 
+# ---------------------------------------------------------------- key
+# Before anything is written: the entries are where an old key is read from, and
+# wiring takes it out of them.
+KEY_FILE="$(python3 "$SRC/lib/wire.py" keyfile)"
+KEY_ARGS=(key)
+[ "$DRY_RUN" -eq 1 ] && KEY_ARGS+=(--dry-run)
+say "key:"
+key_out=""
+key_rc=0
+key_out="$(python3 "$SRC/lib/wire.py" "${KEY_ARGS[@]}")" || key_rc=$?
+[ -z "$key_out" ] || say "$key_out"
+if [ "$key_rc" -eq 2 ]; then
+    if [ "$DRY_RUN" -eq 1 ]; then
+        say "    would ask for the API key: none found"
+        key_rc=0
+    elif [ -t 0 ]; then
+        # The typed key is not an exported one: it is not in anyone's profile.
+        printf '    Tavily API key (not shown): ' >&2
+        typed=""
+        IFS= read -rs typed || true
+        printf '\n' >&2
+        key_rc=0
+        key_out="$(TAVILY_API_KEY="$typed" python3 "$SRC/lib/wire.py" key)" || key_rc=$?
+        unset typed
+        [ -z "$key_out" ] || say "$key_out"
+        key_out=""
+    fi
+fi
+case "$key_rc" in
+    0|3) ;;
+    2)   bad "  no API key: set TAVILY_API_KEY or create $(tilde "$KEY_FILE") (mode 0600), then run this again."
+         exit 2 ;;
+    *)   bad "  the key file could not be written — see above"; exit 1 ;;
+esac
+KEY_FROM_ENV=0
+case "$key_out" in *"written from TAVILY_API_KEY") KEY_FROM_ENV=1 ;; esac
+backups_now() { { find "$STATE/backups" -type f 2>/dev/null || true; } | sort; }
+backups_before="$(backups_now)"
+
 # ---------------------------------------------------------------- proxy
 # Every assistant starts the server through it, so it is installed first.
 say "proxy:"
@@ -136,4 +180,15 @@ if [ "$found" -eq 0 ]; then
 fi
 [ "$failed" -eq 0 ] || { bad "$failed assistant(s) not wired — see above"; exit 1; }
 [ "$DRY_RUN" -eq 1 ] && exit 0
+# The backups of this run may hold the old key: say where, once. -f of the key
+# file hands grep the key as a pattern, so it never appears in an argument list.
+while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    if grep -qF -f "$KEY_FILE" "$f" 2>/dev/null; then
+        say "note: a backup made by this run still holds the old key: $(tilde "$STATE/backups")"
+        break
+    fi
+done < <(backups_now | grep -vxFf <(printf '%s\n' "$backups_before") || true)
+[ "$KEY_FROM_ENV" -eq 0 ] ||
+    say "note: the key now lives in $(tilde "$KEY_FILE"); TAVILY_API_KEY can be removed from your shell profile."
 say "done. Restart the assistants that are running: they read MCP servers at start."

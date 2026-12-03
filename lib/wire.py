@@ -4,6 +4,9 @@
   wire.py <claude|codex|opencode> [--no-rule] [--remove] [--dry-run] [--check]
   wire.py proxy                   print where the proxy is installed
   wire.py keyfile                 print where the API key is kept
+  wire.py key [--dry-run]         create the key file from TAVILY_API_KEY, or from
+                                  the key an existing tavily entry holds
+  wire.py key-status              present 0600 | present <mode> | missing
   wire.py package                 print the pinned npm package
 
 What each assistant gets. Files (the rule, the proxy) are copied by install.sh;
@@ -48,6 +51,14 @@ key of an entry that had it in env.
 Exit codes: 0 done or already current, 3 the assistant is not set up (not an
 error), 4 --check found something to change, 1 a file could not be read or
 written.
+
+`key` has its own: 0 the key file was written, 3 it already holds a key (left
+alone), 2 no key anywhere (the caller asks for one), 1 it could not be written.
+It looks in TAVILY_API_KEY first, then in the env of every tavily entry, active
+or parked, in every file named above; a value written as a reference (`${NAME}`)
+is not a key and is skipped. It prints the source, never the key. It runs before
+the entries are rewritten, which is what removes the key from them. `key-status`
+exits 0 only for `present 0600`.
 """
 import argparse
 import json
@@ -673,6 +684,156 @@ def wire_codex_agents(with_rule, remove, plan):
     plan.put(CODEX_AGENTS, body, body + sep + f"@{CODEX_RULE}\n", "rule referenced from AGENTS.md")
 
 
+# ---------------------------------------------------------------- the key file
+
+KEY_VAR = "TAVILY_API_KEY"
+# `${NAME}` (Claude Code, Codex) and `{env:NAME}` (Opencode) name a variable; they
+# are not the key.
+REFERENCE_RE = re.compile(r"\$\{[^}]*\}|\{env:[^}]*\}")
+
+
+def usable(value):
+    """The key as a string, or None for anything that is not one: missing, empty,
+    not a string, a reference to a variable."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not value or REFERENCE_RE.fullmatch(value):
+        return None
+    return value
+
+
+def dig(data, *path):
+    for step in path:
+        data = data.get(step) if isinstance(data, dict) else None
+    return data
+
+
+def toml_value_str(raw, path):
+    """The string on the right of `=` in a TOML line, or None."""
+    raw = raw.strip()
+    m = re.fullmatch(r'"((?:[^"\\]|\\.)*)"\s*(?:#.*)?', raw)
+    if m:
+        return unescape(m.group(1), path)
+    m = re.fullmatch(r"'([^']*)'\s*(?:#.*)?", raw)
+    return m.group(1) if m else None
+
+
+def codex_entry_key(path):
+    """The raw env.TAVILY_API_KEY of [mcp_servers.tavily] in a TOML file — table,
+    dotted keys or inline — read by pattern so that it works without tomllib."""
+    text = read_text(path)
+    if text is None:
+        return None
+    lines = text.splitlines()
+    start, end = section_range(lines)
+    if start is None:
+        return None
+    where = "main"
+    for ln in lines[start + 1:end]:
+        if is_table(ln):
+            m = SUB_RE.match(ln)
+            where = "env" if m and m.group(1).strip("\"'") == "env" else "sub"
+            continue
+        key = key_of(ln)
+        if where == "main":
+            m = DOTTED_ENV_RE.match(ln)
+            if m and next(g for g in m.groups() if g is not None) == KEY_VAR:
+                return toml_value_str(ln.split("=", 1)[1], path)
+            if key == "env":
+                value = inline_env(ln.split("=", 1)[1], path).get(KEY_VAR)
+                if value is not None:
+                    return value
+        elif where == "env" and key == KEY_VAR:
+            return toml_value_str(ln.split("=", 1)[1], path)
+    return None
+
+
+def entry_key_sources():
+    """(file, reader) for every file that can hold a tavily entry."""
+    for path in (CLAUDE_JSON, CLAUDE_MCP, CLAUDE_PARKED):
+        yield path, lambda p=path: dig(load_json(p), "mcpServers", NAME, "env", KEY_VAR)
+    yield OPENCODE_CONFIG, lambda: dig(load_json(OPENCODE_CONFIG), "mcp", NAME, "environment", KEY_VAR)
+    for path in (CODEX_CONFIG, CODEX_PARKED):
+        yield path, lambda p=path: codex_entry_key(p)
+
+
+def find_key():
+    """(key, source) or (None, None). The environment first, then the entries."""
+    value = usable(os.environ.get(KEY_VAR))
+    if value:
+        return value, KEY_VAR
+    for path, read in entry_key_sources():
+        try:
+            value = usable(read())
+        except Unreadable as exc:
+            print(f"    {exc} — not searched for the key", file=sys.stderr)
+            continue
+        if value:
+            return value, tilde(path)
+    return None, None
+
+
+def key_present():
+    try:
+        return os.path.getsize(KEY_FILE) > 0
+    except OSError:
+        return False
+
+
+def write_key(value):
+    """The key file, owner-only from the first byte: created 0600 (never written
+    and then chmod-ed), in a directory created 0700. A directory that was already
+    there keeps its mode — KEY_FILE may point into one that is not ours."""
+    directory = os.path.dirname(KEY_FILE)
+    if not os.path.isdir(directory):
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        os.chmod(directory, 0o700)
+    try:
+        fd = os.open(KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        # An empty file left behind: it may be 0644, so the mode is fixed before
+        # a byte goes in.
+        fd = os.open(KEY_FILE, os.O_WRONLY | os.O_TRUNC)
+        os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(value + "\n")
+
+
+def cmd_key(dry_run):
+    if key_present():
+        print(f"    = {tilde(KEY_FILE)} (kept)")
+        return 3
+    value, source = find_key()
+    if value is None:
+        print(f"    no API key in {KEY_VAR} or in any tavily entry", file=sys.stderr)
+        return 2
+    if dry_run:
+        print(f"    would: {tilde(KEY_FILE)} written from {source}")
+        return 0
+    try:
+        write_key(value)
+    except OSError as exc:
+        print(f"    {exc}", file=sys.stderr)
+        return 1
+    print(f"    {tilde(KEY_FILE)} written from {source}")
+    return 0
+
+
+def cmd_key_status():
+    try:
+        st = os.stat(KEY_FILE)
+    except OSError:
+        print("missing")
+        return 1
+    if st.st_size == 0:
+        print("missing")      # the proxy treats an empty file as no key
+        return 1
+    mode = st.st_mode & 0o777
+    print("present 0600" if mode == 0o600 else f"present {mode:o}")
+    return 0 if mode == 0o600 else 1
+
+
 # ---------------------------------------------------------------- main
 
 def tilde(path):
@@ -686,6 +847,13 @@ def main(argv):
     if argv[:1] == ["keyfile"]:
         print(KEY_FILE)
         return 0
+    if argv[:1] == ["key"]:
+        if argv[1:] not in ([], ["--dry-run"]):
+            print("usage: wire.py key [--dry-run]", file=sys.stderr)
+            return 1
+        return cmd_key(argv[1:] == ["--dry-run"])
+    if argv[:1] == ["key-status"]:
+        return cmd_key_status()
     if argv[:1] == ["package"]:
         print(f"{PACKAGE}@{VERSION}")
         return 0
