@@ -18,9 +18,14 @@ The current hand-made setup has three faults this repository fixes:
 2. `DEFAULT_PARAMETERS` = `max_results: 10, include_images: true`: each answer
    is long (10 results with page text and image URLs), and the model may
    override defaults anyway.
-3. The API key sits in plain text in `~/.claude/mcp.json` and
-   `~/.codex/config.toml` (and their backups). On 2026-12-03 `secrets-guard`
-   refused to print `~/.codex/config.toml` because of it.
+3. The API key is spread out. `~/.claude/mcp.json` and `~/.claude.json` hold
+   the reference `${TAVILY_API_KEY}`, which Claude Code fills in from the
+   shell's environment variable of that name (checked 2026-12-03: the value
+   is exactly that string). `~/.codex/config.toml` holds a credential-shaped
+   value: on 2026-12-03 `secrets-guard` refused to print the file because of
+   it (its exact content was not printed). So the key lives in the shell
+   profile's environment, where every process of the session sees it, and
+   in plain text in the Codex config and its backups.
 
 ## Goals
 
@@ -224,6 +229,18 @@ present with mode 0600 (presence and mode only, never content), upstream line
 - **Opencode:** no `tools` entry; the proxy's filter covers it.
 - **Repository:** `git init` locally; first version `0.1.0`, as ddg-search
   started.
+- **A `${...}` value is not a key.** When migration reads the `env` of an
+  existing entry, a value of the form `${NAME}` is a reference and is
+  skipped; the key then comes from that environment variable (first in the
+  order anyway). Moving the key out of the shell profile is the user's step:
+  `install.sh` says once that `TAVILY_API_KEY` can be removed from the
+  profile, and does not edit the profile itself.
+- **`search_depth` stays forced to `basic`** — measured 2026-12-03 on the six
+  ddg-search measurement topics, 5 results each, judged by titles: basic
+  better in 1 topic, advanced slightly better in 2, 3 ties. Tavily's own
+  `usage` field reported 1 credit for basic and 2 for advanced; basic
+  answered in 1.3–3.5 s, advanced in 1.9–4.1 s. No consistent gain for twice
+  the credits.
 
 ## Left to the builder
 
