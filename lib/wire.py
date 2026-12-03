@@ -61,10 +61,12 @@ the entries are rewritten, which is what removes the key from them. `key-status`
 exits 0 only for `present 0600`.
 """
 import argparse
+import errno
 import json
 import os
 import re
 import shutil
+import stat
 import sys
 import time
 
@@ -83,8 +85,8 @@ STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".lo
 # command.
 SHARE = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share"), "tavily-search")
 PROXY = os.path.join(SHARE, "proxy.py")
-KEY_FILE = (os.environ.get("TAVILY_SEARCH_KEY_FILE")
-            or os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "tavily-search", "key"))
+DEFAULT_KEY_FILE = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "tavily-search", "key")
+KEY_FILE = os.environ.get("TAVILY_SEARCH_KEY_FILE") or DEFAULT_KEY_FILE
 COMMAND = ["python3", PROXY, "npx", "-y", f"{PACKAGE}@{VERSION}"]
 BACKUPS = os.path.join(STATE, "backups")
 
@@ -116,7 +118,13 @@ def backup(path):
     os.makedirs(BACKUPS, mode=0o700, exist_ok=True)
     rel = path.replace(HOME, "").replace("\\", "/")
     tag = rel.strip("/").replace("/.", "/").lstrip(".").replace("/", "-")
-    shutil.copy2(path, os.path.join(BACKUPS, f"{tag}.bak.{int(time.time())}"))
+    # Two backups of one file in one second must not overwrite each other: a
+    # backup can be the only copy of a key.
+    dest = os.path.join(BACKUPS, f"{tag}.bak.{int(time.time())}")
+    n = 0
+    while os.path.lexists(dest + (f".{n}" if n else "")):
+        n += 1
+    shutil.copy2(path, dest + (f".{n}" if n else ""))
 
 
 def atomic_write(path, text):
@@ -758,61 +766,189 @@ def entry_key_sources():
         yield path, lambda p=path: codex_entry_key(p)
 
 
-def find_key():
-    """(key, source) or (None, None). The environment first, then the entries."""
-    value = usable(os.environ.get(KEY_VAR))
-    if value:
-        return value, KEY_VAR
+class Refused(Exception):
+    """The key file or the key cannot be used; the message holds no key."""
+
+
+NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+# A hand-made key file is a line, not a book.
+KEY_FILE_MAX = 65536
+
+
+def has_blank(value):
+    """True when the key holds whitespace or a control character: a newline in it
+    would make a two-line file, and neither the proxy nor an API accepts it."""
+    return any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value)
+
+
+def not_a_link(path):
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(mode):
+        raise Refused(f"{tilde(path)} is a symlink; not used")
+
+
+def open_nofollow(path, flags):
+    """os.open that never follows a link in the last component."""
+    try:
+        return os.open(path, flags | NOFOLLOW)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise Refused(f"{tilde(path)} is a symlink; not used")
+        raise
+
+
+def read_key_file():
+    """The key file's text, stripped at both ends ('' when empty), or None when
+    there is no file."""
+    try:
+        fd = open_nofollow(KEY_FILE, os.O_RDONLY)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise Refused(f"{tilde(KEY_FILE)} is not a regular file; not used")
+        return fh.read(KEY_FILE_MAX).decode("utf-8", "replace").strip()
+
+
+def entry_keys():
+    """[(file, key)] for every tavily entry that holds a key of its own."""
+    found = []
     for path, read in entry_key_sources():
         try:
             value = usable(read())
-        except Unreadable as exc:
+        except (Unreadable, OSError, ValueError) as exc:
             print(f"    {exc} — not searched for the key", file=sys.stderr)
             continue
         if value:
-            return value, tilde(path)
-    return None, None
+            found.append((path, value))
+    return found
 
 
-def key_present():
+def other_keys(entries, key):
+    return [path for path, value in entries if value != key]
+
+
+def tighten(path, want, kind, dry_run):
+    """Close a mode that lets the group or others in: the owner's own file or
+    directory only, through a descriptor so that a link swapped in on the way
+    is not followed. Returns the line to print, or None."""
+    flags = os.O_RDONLY | (os.O_DIRECTORY if kind == "directory" else 0)
     try:
-        return os.path.getsize(KEY_FILE) > 0
-    except OSError:
-        return False
+        fd = open_nofollow(path, flags)
+    except FileNotFoundError:
+        return None
+    try:
+        mode = os.fstat(fd).st_mode & 0o777
+        if not mode & 0o077:
+            return None
+        if os.fstat(fd).st_uid != os.geteuid():
+            raise Refused(f"{tilde(path)} has mode {mode:o} and is not yours: not used")
+        line = f"key {kind} mode was {mode:o}, set to {want:o}"
+        if dry_run:
+            return f"would: {line}"
+        os.fchmod(fd, want)
+        return line
+    finally:
+        os.close(fd)
 
 
 def write_key(value):
     """The key file, owner-only from the first byte: created 0600 (never written
-    and then chmod-ed), in a directory created 0700. A directory that was already
-    there keeps its mode — KEY_FILE may point into one that is not ours."""
+    and then chmod-ed), in a directory created 0700, and on disk (file and
+    directory fsynced) before anything else is rewritten. A link is never
+    followed."""
     directory = os.path.dirname(KEY_FILE)
     if not os.path.isdir(directory):
         os.makedirs(directory, mode=0o700, exist_ok=True)
         os.chmod(directory, 0o700)
     try:
-        fd = os.open(KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        fd = os.open(KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW, 0o600)
     except FileExistsError:
         # An empty file left behind: it may be 0644, so the mode is fixed before
         # a byte goes in.
-        fd = os.open(KEY_FILE, os.O_WRONLY | os.O_TRUNC)
+        fd = open_nofollow(KEY_FILE, os.O_WRONLY)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size:
+            os.close(fd)
+            raise Refused(f"{tilde(KEY_FILE)} is not an empty regular file; not used")
         os.fchmod(fd, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(value + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    dfd = open_nofollow(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+
+
+def settle(dry_run):
+    """The checks and the fixes that come before the key is used or written.
+    Returns (key, source, lines): key is the one that will be used."""
+    not_a_link(KEY_FILE)
+    directory = os.path.dirname(KEY_FILE)
+    not_a_link(directory)
+    text = read_key_file()
+    if text and has_blank(text):
+        raise Refused(f"{tilde(KEY_FILE)} holds a key with whitespace inside; not used")
+    entries = entry_keys()
+    if text:
+        key, source = text, tilde(KEY_FILE)
+    else:
+        key, source = usable(os.environ.get(KEY_VAR)), KEY_VAR
+        if not key and entries:
+            key, source = entries[0][1], tilde(entries[0][0])
+        if key and has_blank(key):
+            raise Refused(f"the key from {source} has whitespace inside; not used")
+    # A key in an entry that is not the one to be used would be taken out of the
+    # entry and live on only in a backup: stop before anything is written.
+    if key:
+        clash = other_keys(entries, key)
+        if clash:
+            raise Refused("\n".join(f"{tilde(path)}: a different Tavily key" for path in clash) +
+                          f"\nput the right key in {tilde(KEY_FILE)} and remove the other from that entry, "
+                          "or remove the entry, then run install again")
+    lines = []
+    for path, want, kind in ((KEY_FILE, 0o600, "file"), (directory, 0o700, "directory")):
+        if kind == "directory" and KEY_FILE != DEFAULT_KEY_FILE:
+            continue    # a directory somebody pointed TAVILY_SEARCH_KEY_FILE into is not ours to chmod
+        line = tighten(path, want, kind, dry_run) if os.path.lexists(path) else None
+        if line:
+            lines.append(line)
+    return (text or None), key, source, lines
 
 
 def cmd_key(dry_run):
-    if key_present():
+    try:
+        file_key, key, source, lines = settle(dry_run)
+    except Refused as exc:
+        for text in str(exc).split("\n"):
+            print(f"    {text}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"    {exc}", file=sys.stderr)
+        return 1
+    for line in lines:
+        print(f"    {line}")
+    if file_key:
         print(f"    = {tilde(KEY_FILE)} (kept)")
         return 3
-    value, source = find_key()
-    if value is None:
-        print(f"    no API key in {KEY_VAR} or in any tavily entry", file=sys.stderr)
+    if key is None:
+        # On stdout: install.sh asks for the key on this line and no other.
+        print(f"    no API key in {KEY_VAR} or in any tavily entry")
         return 2
     if dry_run:
         print(f"    would: {tilde(KEY_FILE)} written from {source}")
         return 0
     try:
-        write_key(value)
+        write_key(key)
+    except Refused as exc:
+        print(f"    {exc}", file=sys.stderr)
+        return 2
     except OSError as exc:
         print(f"    {exc}", file=sys.stderr)
         return 1
@@ -822,9 +958,12 @@ def cmd_key(dry_run):
 
 def cmd_key_status():
     try:
-        st = os.stat(KEY_FILE)
+        st = os.lstat(KEY_FILE)
     except OSError:
         print("missing")
+        return 1
+    if stat.S_ISLNK(st.st_mode):
+        print("symlink")
         return 1
     if st.st_size == 0:
         print("missing")      # the proxy treats an empty file as no key

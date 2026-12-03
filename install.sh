@@ -116,22 +116,31 @@ key_out=""
 key_rc=0
 key_out="$(python3 "$SRC/lib/wire.py" "${KEY_ARGS[@]}")" || key_rc=$?
 [ -z "$key_out" ] || say "$key_out"
+# Exit 2 means two things: no key anywhere (wire.py says so on stdout: ask for
+# it), or a key it will not use (a link, blanks inside, another key in an entry,
+# a mode that is not ours to change): the reason is on stderr, and nothing has
+# been written.
 if [ "$key_rc" -eq 2 ]; then
-    if [ "$DRY_RUN" -eq 1 ]; then
-        say "    would ask for the API key: none found"
-        key_rc=0
-    elif [ -t 0 ]; then
-        # The typed key is not an exported one: it is not in anyone's profile.
-        printf '    Tavily API key (not shown): ' >&2
-        typed=""
-        IFS= read -rs typed || true
-        printf '\n' >&2
-        key_rc=0
-        key_out="$(TAVILY_API_KEY="$typed" python3 "$SRC/lib/wire.py" key)" || key_rc=$?
-        unset typed
-        [ -z "$key_out" ] || say "$key_out"
-        key_out=""
-    fi
+    case "$key_out" in
+        *"no API key in "*)
+            if [ "$DRY_RUN" -eq 1 ]; then
+                say "    would ask for the API key: none found"
+                key_rc=0
+            elif [ -t 0 ]; then
+                # The typed key is not an exported one: it is not in anyone's profile.
+                printf '    Tavily API key (not shown): ' >&2
+                typed=""
+                IFS= read -rs typed || true
+                printf '\n' >&2
+                key_rc=0
+                key_out="$(TAVILY_API_KEY="$typed" python3 "$SRC/lib/wire.py" key)" || key_rc=$?
+                unset typed
+                [ -z "$key_out" ] || say "$key_out"
+                key_out=""
+            fi ;;
+        *)  bad "  the key was not used — see above; nothing was written."
+            exit 2 ;;
+    esac
 fi
 case "$key_rc" in
     0|3) ;;
