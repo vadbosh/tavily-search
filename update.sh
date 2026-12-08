@@ -3,7 +3,7 @@
 #
 #   ./update.sh               the newest version on npm
 #   ./update.sh 0.2.23        that version
-#   ./update.sh --no-live     skip the real search (it costs two Tavily credits)
+#   ./update.sh --no-live     skip the real search (it costs one Tavily credit)
 #
 # Steps: refuse on a dirty working tree; refuse a version npm does not have
 # (`npm view tavily-mcp@<v> version`); set VERSION in lib/wire.py; run the

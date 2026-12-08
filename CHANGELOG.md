@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0 — 2026-12-08
+
+- The proxy sets `search_depth: basic` again. A comparison on 2026-12-08, six
+  questions × `basic`/`advanced` × keywords/complete question, found the
+  answer no more often with `advanced`, which costs 2 credits instead of 1.
+- The rule adds a second query: when the results repeat advice already tried,
+  search for the component or setting behind the problem instead of
+  rephrasing the question. The first query stays a complete question.
+
 ## 0.2.0 — 2026-12-08
 
 - The proxy now sets `search_depth: advanced` on every search instead of

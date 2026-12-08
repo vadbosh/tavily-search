@@ -17,7 +17,7 @@ MCP over stdio on both sides. Everything passes through unchanged except:
   tools/call Any other tool gets a JSON-RPC error reply and never reaches the
              child; so does a call whose params is not an object. For
              `tavily_search` the arguments are clamped before they are
-             forwarded: max_results at most 5, search_depth advanced, no images,
+             forwarded: max_results at most 5, search_depth basic, no images,
              image descriptions, raw page content or favicons. The rest
              (query, time_range, topic, dates, domains) is unchanged.
 
@@ -46,7 +46,7 @@ import threading
 TOOL = "tavily_search"
 MAX_RESULTS = 5
 DROPPED = ("include_images", "include_image_descriptions", "include_raw_content", "include_favicon", "search_depth")
-FORCED = {"search_depth": "advanced", "include_images": False, "include_image_descriptions": False,
+FORCED = {"search_depth": "basic", "include_images": False, "include_image_descriptions": False,
           "include_raw_content": False, "include_favicon": False}
 
 

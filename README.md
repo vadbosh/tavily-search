@@ -21,12 +21,12 @@ block. The primary search is
 >
 > The server runs behind a proxy that changes messages on purpose. The model
 > sees one tool, `tavily_search`. A search returns at most 5 results, with
-> `search_depth: advanced` and no images or raw page content, whatever the model
+> `search_depth: basic` and no images or raw page content, whatever the model
 > asks for. Calls to any other Tavily tool are refused.
 
 ## Why a proxy
 
-Every Tavily search costs two credits, and the server offers four more tools
+Every Tavily search costs a credit, and the server offers four more tools
 (extract, crawl, map, research) that cost more. Settings in each assistant
 could hide some of them, but in three different ways, and none of them can cap
 the number of results. The proxy does all of it in one place, for all three
@@ -36,19 +36,20 @@ assistants:
   `include_images`, `include_image_descriptions`, `include_raw_content`,
   `include_favicon` and `search_depth` properties from its schema, and sets
   the `max_results` maximum to 5;
-- on a call it sets `max_results` to at most 5, `search_depth` to
-  `advanced` and the four `include_*` options to false;
+- on a call it sets `max_results` to at most 5, `search_depth` to `basic`
+  and the four `include_*` options to false;
 - it refuses a call to any other tool, and it never forwards a message it
   cannot parse, or a batch of several messages in one array;
 - it reads the key file and hands the key to the server in its environment,
   nowhere else.
 
-`search_depth` is `advanced`. Tavily's guide says it reaches more sources and
-does better on long, detailed queries. The rule asks the model for exactly
-those: one complete question with its context, not 3 to 6 keywords. With
-`basic`, searches for a specific fact came back with generic pages. A search
-with `advanced` costs 2 credits, with `basic` 1, as reported by Tavily's own
-`usage` field on 2026-12-03.
+`search_depth` is `basic`. On 2026-12-08 six questions were searched in four
+ways: `basic` or `advanced`, a few keywords or a complete question. For each
+result we checked whether its text held the answer. `advanced` did not find
+the answer more often. It costs 2 credits instead of 1 and takes longer to
+answer. For two of the questions none of the four ways returned the answer.
+A second query that named the component or setting behind the problem found
+it, so the rule asks the model for that second query.
 
 ## Requirements
 
@@ -151,7 +152,7 @@ bash tests/test_update.sh    # update.sh on a copy of the checkout, npm replaced
 ```
 
 None of them calls Tavily. `python3 tests/live_probe.py` does one real search
-through the installed entry and costs two credits.
+through the installed entry and costs one credit.
 
 The test assertions parse TOML and JSON with `CHECK_PY` (default `python3`).
 To run the code under Python 3.10, which has no `tomllib`, put it first on
@@ -168,7 +169,7 @@ moves it:
    `tests/test_install.sh`.
 4. Unless `--no-live` is given, it reads the real `tools/list` of the new
    version and stops if `tavily_search` lost a property the proxy removes or
-   caps, then makes one real search (two credits).
+   caps, then makes one real search (one credit).
 5. It adds the change to `## Unreleased` in `CHANGELOG.md`.
 
 Any failure puts the old version back. It does not commit, tag or install.
