@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1 — 2026-12-08
+
+- The rule now says how to write the second query: the subject plus the
+  names of the mechanism as terms, not a question. A control search on
+  2026-12-08 found the answer with the terms (3 results of 5) and missed it
+  with the same terms inside a question (0 of 5).
+
 ## 0.3.0 — 2026-12-08
 
 - The proxy sets `search_depth: basic` again. A comparison on 2026-12-08, six

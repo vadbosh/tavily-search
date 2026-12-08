@@ -36,7 +36,12 @@ A ddg-search answer that only looks poor is not a reason: rephrase the ddg-searc
 
 Too short: `claude code date format`. Good: `Claude Code statusline settings.json: how to change the date format shown in the status line`.
 
-**The second query names the mechanism.** The results repeat advice that was already tried, or answer a more general question: five pages about the same toggle, generic instructions for date formats. Then do not rephrase the same question. Form a hypothesis of what causes it, and search for the component, process, registry value or setting it names, plus what was already ruled out. Measured on 2026-12-08, two real misses: "solid color behind the password box although the lock screen picture toggle is on" and "date as YYYY-MM-DD on the lock screen". For each, the keyword query and the complete question returned the same generic pages, with `basic` and with `advanced`. The second was answered by a query naming the mechanism, `LockApp sLongDate MonthDay`. The first was solved by testing hypotheses, not by a search: the cause was the acrylic blur on the sign-in screen.
+**The second query names the mechanism, as terms, not as a question.** The results repeat advice that was already tried, or answer a more general question: five pages about the same toggle, generic instructions for date formats. Then do not rephrase the same question. Form a hypothesis of what causes it, and write the second query as the subject plus the names it gives you: the component, process, registry value or setting. Do not wrap those names into a question again: the question words pull the search back to the generic pages.
+
+Measured on 2026-12-08, two real misses: "solid color behind the password box although the lock screen picture toggle is on" and "date as YYYY-MM-DD on the lock screen". For each, the keyword query and the complete question returned the same generic pages, with `basic` and with `advanced`.
+
+- For the second miss, the terms `change date format shown on Windows lock screen LockApp sLongDate MonthDay pattern` returned 3 results of 5 with the answer: the lock screen has its own date pattern and ignores the regional formats. The same terms inside a question ("which format does it use … can it show YYYY-MM-DD") returned 0 of 5.
+- The first miss was solved by testing hypotheses, not by a search: the cause was the acrylic blur on the sign-in screen.
 
 **What comes back:** at most 5 results, each with a title, a URL and a short excerpt. Asking for more results, images or raw page content changes nothing: the installer's proxy caps the search at 5 results and turns those options off. The depth is always `basic`: `advanced` costs twice as much and found the answer no more often.
 
