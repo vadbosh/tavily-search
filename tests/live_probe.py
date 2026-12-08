@@ -18,7 +18,7 @@ the clamp would silently stop applying. Then it does the same search through
 lib/proxy.py of this checkout and also fails when the proxy still offers a
 property it should have removed.
 
-Costs one Tavily credit; no test suite runs it. Standard library only; the
+Costs two Tavily credits (the proxy forces search_depth advanced); no test suite runs it. Standard library only; the
 `codex` choice needs Python 3.11 (tomllib). The key is never printed.
 """
 import argparse

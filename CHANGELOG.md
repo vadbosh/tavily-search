@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0 — 2026-12-08
+
+- The proxy now sets `search_depth: advanced` on every search instead of
+  `basic`. A search costs 2 credits instead of 1.
+- The rule no longer asks for 3 to 6 keywords, as for ddg-search. It asks for
+  one complete question with its context: product, version, what exactly is
+  wanted, the specific term. One topic per query, under 1500 characters.
+
 ## 0.1.2 — 2026-12-03
 
 - The design spec and the implementation plan (`docs/superpowers/`) are no

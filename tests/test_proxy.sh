@@ -118,7 +118,7 @@ args_of() { python3 -c "import json,sys; r=json.load(open(sys.argv[1])); print(r
 check "arguments clamped" python3 - "$(args_of 4)" <<'PY'
 import json, sys
 a = json.loads(sys.argv[1])
-assert a == {"query": "kubernetes", "time_range": "week", "max_results": 5, "search_depth": "basic",
+assert a == {"query": "kubernetes", "time_range": "week", "max_results": 5, "search_depth": "advanced",
              "include_images": False, "include_image_descriptions": False,
              "include_raw_content": False, "include_favicon": False}, a
 PY
