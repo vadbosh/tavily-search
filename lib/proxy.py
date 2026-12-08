@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stand between an assistant and tavily-mcp; offer one search tool.
+"""Stand between an assistant and tavily-mcp; offer one cheap search tool.
 
   proxy.py <server command…>
 

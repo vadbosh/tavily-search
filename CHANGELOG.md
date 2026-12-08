@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.2 — 2026-12-08
+
+- The rule no longer calls a keyword query "too short": the comparison found
+  keywords and complete questions about equally good. The complete question
+  stays as the style of the first query.
+- The second query has a trigger (the results repeat tried advice, answer a
+  more general question, or are off-topic) and a limit: one second query,
+  then stop and tell the user. The DuckDuckGo block check is done once per
+  task, not before every Tavily query.
+- The evidence for "terms, not a question" is described as one control pair,
+  with similar rather than identical terms. Both READMEs now say the second
+  query found the answer for one of the two misses, not for both.
+
 ## 0.3.1 — 2026-12-08
 
 - The rule now says how to write the second query: the subject plus the

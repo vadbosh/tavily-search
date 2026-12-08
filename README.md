@@ -43,13 +43,14 @@ assistants:
 - it reads the key file and hands the key to the server in its environment,
   nowhere else.
 
-`search_depth` is `basic`. On 2026-12-08 six questions were searched in four
-ways: `basic` or `advanced`, a few keywords or a complete question. For each
-result we checked whether its text held the answer. `advanced` did not find
-the answer more often. It costs 2 credits instead of 1 and takes longer to
-answer. For two of the questions none of the four ways returned the answer.
-A second query that named the component or setting behind the problem found
-it, so the rule asks the model for that second query.
+`search_depth` is always `basic`. On 2026-12-08 six questions were searched in
+four ways: `basic` or `advanced`, a few keywords or a complete question. For
+each result we checked whether its text held the answer. `advanced` did not
+find the answer more often. It costs 2 credits instead of 1 and takes longer
+to answer. For two of the questions none of the four ways returned the
+answer. For one of them, a second query that named the component and setting
+behind the problem as plain terms found it. That is why the rule asks the
+model for one such second query when the first one misses.
 
 ## Requirements
 
